@@ -394,7 +394,7 @@ pub fn has_special_property(xml: &str) -> Result<bool, String> {
 pub fn command(
     action: &str,
     paths: &[String],
-    message: &str,
+    message_file: &str,
     revision: Option<u64>,
 ) -> Result<Vec<String>, String> {
     if paths.len() > 200 {
@@ -413,15 +413,15 @@ pub fn command(
         "revert-tree" => vec!["revert", "--depth", "infinity"],
         "update" => vec!["update", "--ignore-externals"],
         "cleanup" => vec!["cleanup"],
-        // Bridge/request strings are UTF-8. Never let SVN reinterpret the log
-        // message using a GUI locale or the user's legacy log-encoding config.
+        // Read message bytes from a private UTF-8 file, bypassing native argv
+        // encoding as well as the user's legacy log-encoding config.
         "commit" => vec![
             "commit",
             "--depth",
             "empty",
             "--encoding",
             "UTF-8",
-            "--message",
+            "--file",
         ],
         "cat-base" => vec!["cat", "--revision", "BASE"],
         "cat-revision" => vec!["cat", "--revision"],
@@ -434,10 +434,10 @@ pub fn command(
     .map(str::to_owned)
     .collect();
     if action == "commit" {
-        if message.trim().is_empty() || message.len() > 4096 || message.contains('\0') {
-            return Err("请填写提交说明（最多 4096 字节）。".into());
+        if message_file.trim().is_empty() || message_file.contains('\0') {
+            return Err("缺少 UTF-8 提交说明文件。".into());
         }
-        args.push(message.to_owned());
+        args.push(message_file.to_owned());
     }
     if action == "log" {
         args.extend([
@@ -464,6 +464,13 @@ pub fn command(
         }
     }
     Ok(args)
+}
+
+pub fn validate_message(message: &str) -> Result<(), String> {
+    if message.trim().is_empty() || message.len() > 4096 || message.contains('\0') {
+        return Err("请填写提交说明（最多 4096 字节）。".into());
+    }
+    Ok(())
 }
 
 pub fn validate_commit(entries: &[Entry], selected: &[String]) -> Result<(), String> {
