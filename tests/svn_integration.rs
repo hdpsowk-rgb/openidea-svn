@@ -525,3 +525,91 @@ fn unversioned_git_metadata_does_not_hide_valid_svn_changes() {
     assert_eq!(entries[0].path, "src/a.txt");
     assert!(svn::target(".git/config").is_err());
 }
+
+#[test]
+fn stale_directory_properties_need_update_while_selected_file_edits_are_preserved() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    run(root, "svnadmin", &["create".into(), "repo".into()]);
+    let url = format!("file://{}", root.join("repo").display());
+    raw(root, &["checkout", &url, "first"]);
+    let first = root.join("first");
+    fs::write(first.join("a.txt"), "base").unwrap();
+    fs::write(first.join("other.txt"), "base other").unwrap();
+    raw(&first, &["add", "a.txt", "other.txt"]);
+    raw(&first, &["commit", "-m", "initial"]);
+    raw(&first, &["update"]);
+    raw(root, &["checkout", &url, "second"]);
+    let second = root.join("second");
+    raw(&second, &["propset", "team-note", "remote property", "."]);
+    raw(&second, &["commit", "-m", "remote directory property"]);
+    raw(&first, &["propset", "svn:ignore", ".openidea\n", "."]);
+    fs::write(first.join("a.txt"), "chosen local change").unwrap();
+    fs::write(first.join("other.txt"), "unselected local change").unwrap();
+    let selected = vec![".".into(), "a.txt".into()];
+    let args = commit_args(root, &selected, "归档不显示");
+    let failed = Command::new("svn")
+        .current_dir(&first)
+        .args(&args)
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        ["E170004", "E155011", "E160028"]
+            .iter()
+            .any(|code| stderr.contains(code)),
+        "{stderr}"
+    );
+    assert_eq!(
+        raw(root, &["cat", &format!("{url}/a.txt")]),
+        "base",
+        "failed commit published a partial change"
+    );
+    // Only synchronize the directory node. Never revert the local ignore edit,
+    // or include unchecked file changes as a workaround for an outdated node.
+    raw(
+        &first,
+        &[
+            "update",
+            "--depth",
+            "empty",
+            "--ignore-externals",
+            "--non-interactive",
+            "--accept",
+            "postpone",
+            ".",
+        ],
+    );
+    assert_eq!(
+        raw(&first, &["propget", "svn:ignore", "."]).trim(),
+        ".openidea"
+    );
+    assert_eq!(
+        raw(&first, &["propget", "team-note", "."]).trim(),
+        "remote property"
+    );
+    assert_eq!(
+        fs::read_to_string(first.join("a.txt")).unwrap(),
+        "chosen local change"
+    );
+    assert_eq!(
+        fs::read_to_string(first.join("other.txt")).unwrap(),
+        "unselected local change"
+    );
+    run(&first, "svn", &args);
+    assert_eq!(
+        raw(root, &["cat", &format!("{url}/a.txt")]),
+        "chosen local change"
+    );
+    assert_eq!(
+        raw(root, &["cat", &format!("{url}/other.txt")]),
+        "base other"
+    );
+    assert!(
+        svn::parse_status(&raw(&first, &["status", "--xml"]))
+            .unwrap()
+            .iter()
+            .any(|entry| entry.path == "other.txt" && entry.status == "modified")
+    );
+}

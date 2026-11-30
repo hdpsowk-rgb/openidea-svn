@@ -22,6 +22,11 @@ pub fn svn_error(stderr: &str) -> Error {
     .any(|s| stderr.contains(s))
     {
         "连接或认证失败。请点击「认证」在 IDE 终端完成登录，然后重试；同时检查网络及仓库权限。\n"
+    } else if ["E170004", "E155011", "E160028"]
+        .iter()
+        .any(|code| stderr.contains(code))
+    {
+        "工作副本版本已过期，目录属性（如 svn:ignore）也可能需要更新。请点击顶部「更新」，处理可能出现的冲突，再检查勾选路径后重新提交。刷新只重读本地状态，清理也不能同步仓库版本。\n"
     } else if stderr.contains("E155004") || stderr.contains("E155037") {
         "工作副本被锁定，请确认没有其他 SVN 操作后点击「清理」。\n"
     } else if stderr.contains("E155007") {
@@ -1361,5 +1366,26 @@ mod commit_message_tests {
         for client in ["", "../panel", "a/b", "a\\b"] {
             assert!(CommitMessage::new("中文", client).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod out_of_date_tests {
+    use super::*;
+    #[test]
+    fn outdated_commit_errors_explain_update_and_preserve_original_diagnostics() {
+        for code in ["E170004", "E155011", "E160028"] {
+            let raw = format!("svn: {code}: Directory '/santera' is out of date");
+            let message = svn_error(&raw).to_string();
+            assert!(message.contains("版本已过期"), "{message}");
+            assert!(message.contains("「更新」"), "{message}");
+            assert!(message.contains("冲突"), "{message}");
+            assert!(message.contains(&raw), "{message}");
+        }
+        assert!(
+            !svn_error("svn: E170001: denied")
+                .to_string()
+                .contains("版本已过期")
+        );
     }
 }

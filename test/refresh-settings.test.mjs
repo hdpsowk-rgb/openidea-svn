@@ -62,3 +62,33 @@ test('show refresh coalesces startup and defers once until a busy operation fini
     assert.equal(refreshes(),5,'document visibility restore did not refresh');reply({entries:[]});assert.equal(get('auto-refresh').checked,false);
   } finally {globalThis.setInterval=realInterval;delete globalThis.window;delete globalThis.document;delete globalThis.IntersectionObserver;}
 });
+
+test('failed commit keeps its error and draft through completion refresh without retrying writes',async()=>{
+  const elements=new Map();const get=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
+  const tabs=['changes','history','output'].map(name=>{const el=get(name+'-tab');el.dataset.tab=name;return el;});
+  const sent=[];let receive;
+  const realInterval=globalThis.setInterval;globalThis.setInterval=()=>0;
+  globalThis.window={openidea:{postMessage(text){sent.push(JSON.parse(text));},onMessage(fn){receive=fn;}}};
+  globalThis.document={hidden:false,getElementById:get,createElement(){return new Element();},querySelectorAll(s){return s==='[data-tab]'?tabs:[];},querySelector(){return get('main');},addEventListener(){}};
+  globalThis.IntersectionObserver=class{constructor(fn){this.fn=fn;}observe(){this.fn([{isIntersecting:true}]);}};
+  try {
+    await import('../web/app.js?failed-commit-refresh');
+    const reply=extra=>{const r=sent.at(-1);receive({client:r.client,generation:r.generation,root:'/project',busy:false,...extra});};
+    reply({type:'hello',draft:'保留提交说明',settings:{enabled:false,intervalSeconds:30}});
+    reply({entries:[],info:{url:'file:///repo',revision:1}});
+    const error='工作副本版本已过期。请点击顶部「更新」，处理冲突后重新提交。\nsvn: E170004: Directory is out of date';
+    reply({error,needsRefresh:true});
+    assert.equal(sent.at(-1).action,'refresh');
+    assert.equal(get('notice').textContent,error,'completion refresh erased the commit failure');
+    reply({entries:[]});
+    assert.equal(get('notice').textContent,error);
+    assert.equal(get('message').value,'保留提交说明');
+    assert.equal(sent.filter(r=>r.action==='commit'||r.action==='update').length,0,'error handling started a write automatically');
+    get('update').click();
+    assert.equal(sent.at(-1).action,'update','existing update action is unavailable');
+    assert.equal(get('notice').textContent,'','explicit user action should dismiss old error');
+    reply({busy:true});reply({needsRefresh:true});reply({entries:[]});
+    assert.equal(get('message').value,'保留提交说明','update cleared the retry draft');
+    assert.equal(sent.filter(r=>r.action==='commit').length,0,'update must never retry commit automatically');
+  } finally{globalThis.setInterval=realInterval;delete globalThis.window;delete globalThis.document;delete globalThis.IntersectionObserver;}
+});

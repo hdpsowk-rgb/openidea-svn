@@ -12,12 +12,12 @@ function send(action, extra={}, next=true) {
   if (next) state.generation++;
   bridge.postMessage(JSON.stringify({client:state.client,generation:state.generation,root:state.root,action,...extra}));
 }
-function request(action, extra={}) {
+function request(action, extra={}, {keepNotice=false}={}) {
   if (state.busy) return;
   if (action==='refresh') {state.showRefreshPending=false;state.lastRefresh=Date.now();extra={includeIgnored:$('show-ignored').checked,...extra};}
   if(action==='log')state.pendingHistoryPaths=[...(extra.paths||[])];
   state.inFlightAction=action;
-  notice(''); setBusy(true, '正在执行…'); send(action,extra);
+  if(!keepNotice)notice(''); setBusy(true, '正在执行…'); send(action,extra);
 }
 function notice(text) { $('notice').textContent=text; $('notice').classList.toggle('hidden',!text); }
 function output(text) { if (!text) return; const el=$('output');el.textContent=(el.textContent+text).slice(-500000);el.scrollTop=el.scrollHeight; }
@@ -187,7 +187,7 @@ if(bridge) {
       else if(action==='update')request('update');
       else switchTab('changes');
     }
-    if((message.needsRefresh||state.pendingMenu||state.showRefreshPending&&state.visible&&state.documentVisible)&&!message.busy&&!state.busy){state.pendingMenu=false;request('refresh');}
+    if((message.needsRefresh||state.pendingMenu||state.showRefreshPending&&state.visible&&state.documentVisible)&&!message.busy&&!state.busy){state.pendingMenu=false;request('refresh',{}, {keepNotice:Boolean(message.error)});}
   });
   $('refresh-interval').value='30';$('refresh-interval').disabled=true;
   send('hello');
