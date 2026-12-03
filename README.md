@@ -7,12 +7,16 @@
 ## 安装
 
 1. 确认本机已有 `svn` 命令；Windows 需要命令行客户端 `svn.exe`。
-2. 下载 [GitHub Releases](https://github.com/hdpsowk-rgb/openidea-svn/releases) 中的 `hdpsowk-rgb.svn-0.1.11.oiplugin`。
+2. 下载 [GitHub Releases](https://github.com/hdpsowk-rgb/openidea-svn/releases) 中的 `hdpsowk-rgb.svn-0.1.13.oiplugin`。
 3. OpenIDEA → **Settings → Plugins → 齿轮 → Install Plugin from Package File…**，选择 `.oiplugin`，按 IDE 提示安装。
 4. 允许插件运行 `svn`。如果没有自动找到它，在该插件的 Permissions → `process:svn` → **Choose executable…** 中选择实际可执行文件。macOS Homebrew 常见位置为 `/opt/homebrew/bin/svn`。
 5. 打开已有 SVN 工作副本，用 **Find Action（⌘⇧A / Ctrl+Shift+A）** 搜索 **SVN: Open Tool Window**；也可以从 Tools 菜单打开。
 
 ZIP 与 `.oiplugin` 内容相同。也可解压 ZIP，使用 **Install Plugin from Disk…** 选择包含 `plugin.toml` 的目录。普通 IntelliJ 插件包不适用于 OpenIDEA。
+
+0.1.13 增加提交时工作副本版本过期的明确提示：遇到 `E170004`、`E155011`、`E160028` 时，先点击顶部「更新」，处理冲突并检查勾选路径后重新提交。根目录的 `svn:ignore` 等属性修改也需要同步目录版本。操作失败后的自动状态刷新会保留错误提示和提交草稿。
+
+0.1.12 修复 Windows 上中文提交说明可能触发 `E125005: svn:log ... not encoded in UTF-8` 的问题。提交说明改为插件私有的 UTF-8 文件，通过 SVN `--file` 和 `--encoding UTF-8` 读取，避免说明文字经过命令行参数编码转换。提交结束或取消后清空传输文件，失败时保留面板草稿以便重试。已通过本地真实仓库回归；Windows 1.14.2 真机仍待验证。
 
 0.1.11 增加重新打开/显示 SVN 面板时的一次状态刷新，定时自动刷新仍默认关闭；操作进行中会延后处理，并与已有刷新合并，避免重复请求。
 

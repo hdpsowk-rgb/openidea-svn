@@ -162,6 +162,6 @@ mod tests {
         let actual = scope.args(&args);
         assert!(actual.iter().any(|arg| arg == "--non-interactive"));
         assert_eq!(actual.last().unwrap(), "/second/a.txt@");
-        assert!(actual.windows(2).any(|pair| pair == ["--message", "--"]));
+        assert!(actual.windows(2).any(|pair| pair == ["--file", "--"]));
     }
 }

@@ -85,9 +85,16 @@ fn commit_requires_explicit_safe_complete_targets() {
         entry("dir/child", "added", "file"),
     ];
     assert!(svn::validate_commit(&added, &["dir/child".into()]).is_err());
-    let args = svn::command("commit", &["a".into()], "message\n中文", None).unwrap();
+    let args = svn::command("commit", &["a".into()], "/private/message.txt", None).unwrap();
     assert!(args.windows(2).any(|a| a == ["--depth", "empty"]));
-    assert!(svn::command("commit", &["a".into()], "  ", None).is_err());
+    assert!(svn::validate_message("  ").is_err());
+}
+
+fn commit_args(root: &Path, paths: &[String], message: &str) -> Vec<String> {
+    svn::validate_message(message).unwrap();
+    let file = root.join("message.txt");
+    fs::write(&file, message.as_bytes()).unwrap();
+    svn::command("commit", paths, file.to_str().unwrap(), None).unwrap()
 }
 
 fn run(cwd: &Path, binary: &str, args: &[String]) -> String {
@@ -109,6 +116,62 @@ fn raw(cwd: &Path, args: &[&str]) -> String {
         "svn",
         &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
     )
+}
+
+#[test]
+fn commit_reads_utf8_message_bytes_from_file_instead_of_argv() {
+    let args = svn::command("commit", &["a.txt".into()], "/private/message.txt", None).unwrap();
+    assert!(
+        args.windows(2)
+            .any(|a| a == ["--file", "/private/message.txt"])
+    );
+    assert!(!args.iter().any(|a| a == "--message"));
+    assert!(args.windows(2).any(|a| a == ["--encoding", "UTF-8"]));
+    assert_eq!(args.last().unwrap(), "a.txt@");
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_argv_reproduces_e125005_but_private_utf8_file_commits() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    run(root, "svnadmin", &["create".into(), "repo".into()]);
+    raw(
+        root,
+        &[
+            "checkout",
+            &format!("file://{}", root.join("repo").display()),
+            "wc",
+        ],
+    );
+    let wc = root.join("wc");
+    fs::write(wc.join("a.txt"), "chosen").unwrap();
+    fs::write(wc.join("other.txt"), "not chosen").unwrap();
+    raw(&wc, &["add", "a.txt", "other.txt"]);
+    // Simulate argv arriving in a legacy Windows code page, despite --encoding.
+    let output = Command::new("svn")
+        .current_dir(&wc)
+        .args(["commit", "--encoding", "UTF-8", "--message"])
+        .arg(OsString::from_vec(vec![0xd6, 0xd0, 0xce, 0xc4]))
+        .arg("a.txt")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("E125005"), "{stderr}");
+    assert!(stderr.contains("not encoded in UTF-8"), "{stderr}");
+    assert!(raw(&wc, &["status"]).contains("a.txt"));
+
+    let message = "修复能源页面\n中文与 Emoji 🙂\n--file 不是参数";
+    let args = commit_args(root, &["a.txt".into()], message);
+    assert!(!args.iter().any(|arg| arg == message || arg == "--message"));
+    run(&wc, "svn", &args);
+    let logs = svn::parse_log(&raw(&wc, &["log", "--xml", "-r", "1"])).unwrap();
+    assert_eq!(logs[0].message, message);
+    let remaining = svn::parse_status(&raw(&wc, &["status", "--xml"])).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].path, "other.txt");
 }
 
 #[test]
@@ -138,7 +201,7 @@ fn chinese_commit_messages_are_utf8_despite_native_locale_and_log_encoding_confi
         )
         .unwrap();
         fs::write(wc.join("a.txt"), format!("change {index}\n")).unwrap();
-        let mut args = svn::command("commit", &["a.txt".into()], message, None).unwrap();
+        let mut args = commit_args(root, &["a.txt".into()], message);
         args.splice(
             1..1,
             ["--config-dir".into(), config.to_str().unwrap().into()],
@@ -198,7 +261,7 @@ fn real_repository_selected_commit_update_revert_and_history() {
     run(
         &wc,
         "svn",
-        &svn::command("commit", &[a.into()], "只提交中文文件", None).unwrap(),
+        &commit_args(root, &[a.into()], "只提交中文文件"),
     );
     let status = svn::parse_status(&raw(&wc, &["status", "--xml"])).unwrap();
     assert_eq!(status.len(), 1);
@@ -328,7 +391,7 @@ fn real_deleted_directory_commit_includes_only_explicit_descendants() {
     run(
         &wc,
         "svn",
-        &svn::command("commit", &selected, "delete selected tree", None).unwrap(),
+        &commit_args(root, &selected, "delete selected tree"),
     );
     let log = svn::parse_log(&raw(&wc, &["log", "--xml", "-v", "-r", "HEAD"])).unwrap();
     assert!(!log[0].paths.iter().any(|p| p.path == "/other"));
@@ -399,8 +462,11 @@ fn attached_directory_absolute_targets_keep_changes_and_commit_in_that_directory
     assert!(entries.iter().any(|e| e.path == "other.txt"));
     assert!(svn::parse_status_at(&xml, Some(first.to_str().unwrap())).is_err());
     let message = "literal -- /not/a/path@";
-    let args = scope.args(&svn::command("commit", &["a.txt".into()], message, None).unwrap());
-    assert!(args.iter().any(|a| a == message));
+    let args = scope.args(&commit_args(root, &["a.txt".into()], message));
+    assert!(
+        args.windows(2)
+            .any(|a| a == ["--file", root.join("message.txt").to_str().unwrap()])
+    );
     run(&first, "svn", &args);
     assert!(raw(&first, &["status", "--xml"]).contains("modified"));
     let remaining = svn::parse_status(&raw(&second, &["status", "--xml"])).unwrap();
@@ -458,4 +524,92 @@ fn unversioned_git_metadata_does_not_hide_valid_svn_changes() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].path, "src/a.txt");
     assert!(svn::target(".git/config").is_err());
+}
+
+#[test]
+fn stale_directory_properties_need_update_while_selected_file_edits_are_preserved() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    run(root, "svnadmin", &["create".into(), "repo".into()]);
+    let url = format!("file://{}", root.join("repo").display());
+    raw(root, &["checkout", &url, "first"]);
+    let first = root.join("first");
+    fs::write(first.join("a.txt"), "base").unwrap();
+    fs::write(first.join("other.txt"), "base other").unwrap();
+    raw(&first, &["add", "a.txt", "other.txt"]);
+    raw(&first, &["commit", "-m", "initial"]);
+    raw(&first, &["update"]);
+    raw(root, &["checkout", &url, "second"]);
+    let second = root.join("second");
+    raw(&second, &["propset", "team-note", "remote property", "."]);
+    raw(&second, &["commit", "-m", "remote directory property"]);
+    raw(&first, &["propset", "svn:ignore", ".openidea\n", "."]);
+    fs::write(first.join("a.txt"), "chosen local change").unwrap();
+    fs::write(first.join("other.txt"), "unselected local change").unwrap();
+    let selected = vec![".".into(), "a.txt".into()];
+    let args = commit_args(root, &selected, "归档不显示");
+    let failed = Command::new("svn")
+        .current_dir(&first)
+        .args(&args)
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        ["E170004", "E155011", "E160028"]
+            .iter()
+            .any(|code| stderr.contains(code)),
+        "{stderr}"
+    );
+    assert_eq!(
+        raw(root, &["cat", &format!("{url}/a.txt")]),
+        "base",
+        "failed commit published a partial change"
+    );
+    // Only synchronize the directory node. Never revert the local ignore edit,
+    // or include unchecked file changes as a workaround for an outdated node.
+    raw(
+        &first,
+        &[
+            "update",
+            "--depth",
+            "empty",
+            "--ignore-externals",
+            "--non-interactive",
+            "--accept",
+            "postpone",
+            ".",
+        ],
+    );
+    assert_eq!(
+        raw(&first, &["propget", "svn:ignore", "."]).trim(),
+        ".openidea"
+    );
+    assert_eq!(
+        raw(&first, &["propget", "team-note", "."]).trim(),
+        "remote property"
+    );
+    assert_eq!(
+        fs::read_to_string(first.join("a.txt")).unwrap(),
+        "chosen local change"
+    );
+    assert_eq!(
+        fs::read_to_string(first.join("other.txt")).unwrap(),
+        "unselected local change"
+    );
+    run(&first, "svn", &args);
+    assert_eq!(
+        raw(root, &["cat", &format!("{url}/a.txt")]),
+        "chosen local change"
+    );
+    assert_eq!(
+        raw(root, &["cat", &format!("{url}/other.txt")]),
+        "base other"
+    );
+    assert!(
+        svn::parse_status(&raw(&first, &["status", "--xml"]))
+            .unwrap()
+            .iter()
+            .any(|entry| entry.path == "other.txt" && entry.status == "modified")
+    );
 }

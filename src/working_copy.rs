@@ -22,6 +22,11 @@ pub fn svn_error(stderr: &str) -> Error {
     .any(|s| stderr.contains(s))
     {
         "连接或认证失败。请点击「认证」在 IDE 终端完成登录，然后重试；同时检查网络及仓库权限。\n"
+    } else if ["E170004", "E155011", "E160028"]
+        .iter()
+        .any(|code| stderr.contains(code))
+    {
+        "工作副本版本已过期，目录属性（如 svn:ignore）也可能需要更新。请点击顶部「更新」，处理可能出现的冲突，再检查勾选路径后重新提交。刷新只重读本地状态，清理也不能同步仓库版本。\n"
     } else if stderr.contains("E155004") || stderr.contains("E155037") {
         "工作副本被锁定，请确认没有其他 SVN 操作后点击「清理」。\n"
     } else if stderr.contains("E155007") {
@@ -33,6 +38,46 @@ pub fn svn_error(stderr: &str) -> Error {
         "SVN 操作失败：\n"
     };
     error(format!("{guidance}{detail}"))
+}
+
+/// Keeps the file alive until SVN has finished reading it. The SDK has no file
+/// removal API; overwrite with zero bytes when the job completes or fails.
+pub struct CommitMessage {
+    path: String,
+}
+impl CommitMessage {
+    pub fn new(message: &str, client: &str) -> Result<Self, Error> {
+        svn::validate_message(message)?;
+        if client.is_empty()
+            || client.len() > 96
+            || !client
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err(error("无效的面板标识。"));
+        }
+        let file = Self {
+            path: format!(
+                "{}/svn-commit-{client}.txt",
+                host::fs::plugin_dir()?.trim_end_matches('/')
+            ),
+        };
+        // Text writes preserve an existing file's detected encoding/BOM. Raw
+        // bytes guarantee UTF-8 with no BOM even when reusing a previous slot.
+        host::fs::write_bytes(&file.path, message.as_bytes())?;
+        if host::fs::read_bytes(&file.path)? != message.as_bytes() {
+            return Err(error("提交说明文件校验失败，请重试。"));
+        }
+        Ok(file)
+    }
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+}
+impl Drop for CommitMessage {
+    fn drop(&mut self) {
+        let _ = host::fs::write_bytes(&self.path, &[]);
+    }
 }
 
 /// One-shot reads use the host's bounded output API: structured XML must never
@@ -594,12 +639,14 @@ mod audit_diff_tests {
             &wc,
             &["add".into(), "a.txt".into(), "b.txt".into(), "link".into()],
         );
+        let message_file = root.join("initial-message.txt");
+        fs::write(&message_file, b"initial").unwrap();
         run(
             &wc,
             &svn::command(
                 "commit",
                 &["a.txt".into(), "b.txt".into(), "link".into()],
-                "initial",
+                message_file.to_str().unwrap(),
                 None,
             )
             .unwrap(),
@@ -1284,4 +1331,61 @@ fn check_deleted_paths<'a>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod commit_message_tests {
+    use super::*;
+    use openidea_plugin::mock::MockHost;
+    #[test]
+    fn message_bytes_are_utf8_without_bom_and_live_until_guard_drop() {
+        let _host = MockHost::install();
+        let path = format!("{}/svn-commit-panel.1.txt", host::fs::plugin_dir().unwrap());
+        host::fs::write_bytes(&path, &[0xff, 0xfe, 0x2d, 0x4e]).unwrap();
+        let message = "修复充值\n第二行 🙂 & < > --";
+        let first = CommitMessage::new(message, "panel.1").unwrap();
+        let second = CommitMessage::new("其他面板", "panel-2").unwrap();
+        assert_eq!(
+            host::fs::read_bytes(first.path()).unwrap(),
+            message.as_bytes()
+        );
+        assert_ne!(first.path(), second.path());
+        drop(first);
+        assert!(host::fs::read_bytes(&path).unwrap().is_empty());
+        assert_eq!(
+            host::fs::read_bytes(second.path()).unwrap(),
+            "其他面板".as_bytes()
+        );
+    }
+    #[test]
+    fn invalid_messages_and_client_paths_are_rejected_before_file_write() {
+        let _host = MockHost::install();
+        for message in ["".to_owned(), "  ".into(), "a\0b".into(), "中".repeat(1366)] {
+            assert!(CommitMessage::new(&message, "panel").is_err());
+        }
+        for client in ["", "../panel", "a/b", "a\\b"] {
+            assert!(CommitMessage::new("中文", client).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod out_of_date_tests {
+    use super::*;
+    #[test]
+    fn outdated_commit_errors_explain_update_and_preserve_original_diagnostics() {
+        for code in ["E170004", "E155011", "E160028"] {
+            let raw = format!("svn: {code}: Directory '/santera' is out of date");
+            let message = svn_error(&raw).to_string();
+            assert!(message.contains("版本已过期"), "{message}");
+            assert!(message.contains("「更新」"), "{message}");
+            assert!(message.contains("冲突"), "{message}");
+            assert!(message.contains(&raw), "{message}");
+        }
+        assert!(
+            !svn_error("svn: E170001: denied")
+                .to_string()
+                .contains("版本已过期")
+        );
+    }
 }

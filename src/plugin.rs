@@ -23,6 +23,7 @@ struct Job {
     action: String,
     started: Instant,
     stderr: String,
+    _commit_message: Option<wc::CommitMessage>,
 }
 #[derive(Default)]
 struct Session {
@@ -361,6 +362,7 @@ impl SvnPlugin {
                     s.entries = entries;
                     if action == "commit" {
                         svn::validate_commit(&s.entries, &paths)?;
+                        svn::validate_message(&r.message)?;
                     }
                 }
                 if directory_revert {
@@ -404,7 +406,7 @@ impl SvnPlugin {
                 } else {
                     action
                 };
-                let args = if ignore {
+                let mut args = if ignore {
                     let Some(args) =
                         wc::prepare_ignore(p, &paths, action == "unignore", &r.client)?
                     else {
@@ -412,8 +414,10 @@ impl SvnPlugin {
                         return Ok(result);
                     };
                     p.args(&args)
+                } else if action == "commit" {
+                    Vec::new() // Prepare the private message file only after confirmation.
                 } else {
-                    p.args(&svn::command(command, &paths, &r.message, None)?)
+                    p.args(&svn::command(command, &paths, "", None)?)
                 };
                 if matches!(action, "commit" | "delete" | "revert" | "resolve") {
                     let body = format!(
@@ -449,17 +453,28 @@ impl SvnPlugin {
                         }
                     }
                 }
+                let commit_message = if action == "commit" {
+                    let file = wc::CommitMessage::new(&r.message, &r.client)?;
+                    args = p.args(&svn::command("commit", &paths, file.path(), None)?);
+                    Some(file)
+                } else {
+                    None
+                };
                 let task = host::begin_task(&format!("SVN {action}"), true);
                 task.report(0, None, Some("正在启动…"));
                 let child =
                     wc::with_utf8_locale(&args, |command| host::start(command, Some(&p.project)))?;
-                child.close_stdin()?;
+                if let Err(error) = child.close_stdin() {
+                    let _ = child.kill();
+                    return Err(error);
+                }
                 s.job = Some(Job {
                     child,
                     task,
                     action: action.into(),
                     started: Instant::now(),
                     stderr: String::new(),
+                    _commit_message: commit_message,
                 });
                 result["busy"] = json!(true);
                 result["output"] = json!(format!("\n[SVN {action}] {}\n", paths.join(", ")));
@@ -606,6 +621,67 @@ mod lifecycle_tests {
         )
         .unwrap()
     }
+    #[test]
+    fn commit_file_is_created_after_confirmation_and_cleared_on_cancel_or_exit() {
+        let host = MockHost::install().with_capabilities(&[
+            "project.read",
+            "editor.read",
+            "storage",
+            "process:svn",
+        ]);
+        host.on_process("svn", |args, _| {
+            let stdout = if args[0] == "status" {
+                "<status><target path=\".\"><entry path=\"a.txt\"><wc-status item=\"modified\" props=\"none\"/></entry></target></status>"
+            } else {
+                "<info><entry path=\".\" kind=\"dir\" revision=\"1\"><url>file:///repo</url><repository><root>file:///repo</root></repository><wc-info><wcroot-abspath>/project</wcroot-abspath></wc-info></entry></info>"
+            };
+            Ok(openidea_plugin::ProcessOutput { status: Some(0), stdout: stdout.into(), stderr: String::new() })
+        });
+        let mut plugin = SvnPlugin::default();
+        let mut request = req("commit", "panel.1");
+        request.paths = vec!["a.txt".into()];
+        request.message = "修复能源页面\n第二行 🙂".into();
+        let path = format!("{}/svn-commit-panel.1.txt", host::fs::plugin_dir().unwrap());
+        // Dismissing confirmation starts no job and writes no message file.
+        let result = plugin
+            .dispatch(request.clone(), &host.invocation())
+            .unwrap();
+        assert_eq!(result["status"], "已取消");
+        assert!(host::fs::read_bytes(&path).is_err());
+        for cancel in [true, false] {
+            host.answer_next_prompt(Some(&["yes"]));
+            let result = plugin
+                .dispatch(request.clone(), &host.invocation())
+                .unwrap();
+            assert_eq!(result["busy"], true);
+            assert_eq!(
+                host::fs::read_bytes(&path).unwrap(),
+                request.message.as_bytes()
+            );
+            if cancel {
+                plugin
+                    .dispatch(req("cancel", "panel.1"), &host.invocation())
+                    .unwrap();
+            } else {
+                // A failed child must also clear the private transport file,
+                // while preserving the user's draft for retry.
+                plugin.sessions.get_mut("panel.1").unwrap().draft = request.message.clone();
+                plugin.sessions["panel.1"]
+                    .job
+                    .as_ref()
+                    .unwrap()
+                    .child
+                    .kill()
+                    .unwrap();
+                plugin
+                    .dispatch(req("poll", "panel.1"), &host.invocation())
+                    .unwrap();
+                assert_eq!(plugin.sessions["panel.1"].draft, request.message);
+            }
+            assert!(host::fs::read_bytes(&path).unwrap().is_empty());
+        }
+    }
+
     #[test]
     fn a_new_panel_reaps_a_process_ended_by_its_old_window() {
         let host = MockHost::install().with_capabilities(&[
