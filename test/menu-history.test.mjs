@@ -45,6 +45,25 @@ async function historyPanel(name) {
   return {get,sent,reply,cleanup(){globalThis.setInterval=realInterval;delete globalThis.window;delete globalThis.document;delete globalThis.IntersectionObserver;}};
 }
 
+test('repository heading and tooltip display decoded SVN paths',async()=>{
+  const ui=await historyPanel('repository-url-display');
+  try {
+    const repository=ui.get('repository');
+    const examples=[
+      ['https://svn.simple.com/svn/%E4%B8%AD%E6%96%87%E7%9B%AE%E5%BD%95%2F%E4%B8%AD%E6%96%87-%E4%BA%8C%E7%BA%A7%E7%9B%AE%E5%BD%95',
+        'https://svn.simple.com/svn/中文目录/中文-二级目录'],
+      ['svn+ssh://user%2Fname@svn.example.com/%E4%B8%AD%2ftrunk%23part%252F',
+        'svn+ssh://user%2Fname@svn.example.com/中/trunk%23part%2F'],
+      ['file:///repo/%E4', 'file:///repo/%E4'],
+    ];
+    for(const [url,displayUrl] of examples){
+      ui.reply({info:{url,revision:10}});
+      assert.equal(repository.textContent,`${displayUrl} · r10`);
+      assert.equal(repository.title,displayUrl);
+    }
+  } finally {ui.cleanup();}
+});
+
 test('project history cannot change scope while a file history request is pending',async()=>{
   const ui=await historyPanel('pending-history-scope');
   try {

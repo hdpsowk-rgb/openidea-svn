@@ -138,6 +138,14 @@ function renderRoots(roots) {
   for(const root of roots){const label=root.replace(/\\/g,'/').split('/').filter(Boolean).at(-1)||root;const duplicate=roots.filter(r=>r.replace(/\\/g,'/').split('/').filter(Boolean).at(-1)===label).length>1;const option=node('option','',duplicate?root:label);option.value=root;option.title=root;select.append(option);}
   select.value=state.pendingRoot||state.root||roots[0]||'';select.title=select.value;
 }
+function displayRepositoryUrl(url) {
+  try {
+    return url.replace(/^([a-z][a-z\d+.-]*:\/\/[^/?#]*)(\/[^?#]*)/i,
+      (_, prefix, path) => prefix + decodeURI(path.replace(/%2f/gi, '/')));
+  } catch {
+    return url;
+  }
+}
 function resetDirectory() {
   state.entries=[];state.selected=new Set();state.active=null;state.activeFolder=null;state.logs=[];state.historyPaths=[];state.pendingHistoryPaths=null;state.historyHasMore=false;state.historyLimitReached=false;state.info=null;state.showRefreshPending=false;state.lastRefresh=0;state.collapsed=new Set();
   $('filter').value='';$('message').value='';$('output').textContent='';$('repository').textContent='正在读取工作副本…';$('repository').title='';
@@ -166,7 +174,12 @@ if(bridge) {
     if(message.viewMode){state.viewMode=message.viewMode;renderFiles();}
     if(message.roots)renderRoots(message.roots);
     if(message.output)output(message.output);
-    if(message.info){state.info=message.info;$('repository').textContent=`${message.info.url} · r${message.info.revision}`;$('repository').title=message.info.url;}
+    if(message.info){
+      state.info=message.info;
+      const url=displayRepositoryUrl(message.info.url);
+      $('repository').textContent=`${url} · r${message.info.revision}`;
+      $('repository').title=url;
+    }
     if(message.entries){const changed=snapshotChanged(state.entries,message.entries);state.entries=message.entries;state.selected=reconcileSelection(state.selected,state.entries);if(!state.entries.some(e=>e.path===state.active))state.active=null;state.lastRefresh=Date.now();if(changed)renderFiles();}
     if(message.logs){if(state.pendingHistoryPaths!==null)state.historyPaths=state.pendingHistoryPaths;state.pendingHistoryPaths=null;state.logs=message.append?[...state.logs,...message.logs.filter(l=>!state.logs.some(old=>old.revision===l.revision))]:message.logs;state.historyHasMore=Boolean(message.hasMore);state.historyLimitReached=Boolean(message.historyLimitReached);if(!message.append)$('log-detail').replaceChildren(node('div','empty muted','选择一条提交记录'));renderHistory();}
     if(message.selectPaths){state.activeFolder=null;state.selected=new Set(message.selectPaths.filter(p=>state.entries.some(e=>e.path===p&&committable(e))));state.active=message.selectPaths[0]||null;renderFiles();}
