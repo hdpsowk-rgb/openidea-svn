@@ -40,13 +40,22 @@ export function buildChangeTree(entries) {
   }
   return finish(root);
 }
-export function groupSelection(entries,selected) {
-  const paths=entries.filter(committable).map(entry=>entry.path);
+export function groupSelection(entries,selected,eligible=committable) {
+  const paths=entries.filter(eligible).map(entry=>entry.path);
   const count=paths.filter(path=>selected.has(path)).length;
   return {checked:paths.length>0&&count===paths.length,indeterminate:count>0&&count<paths.length,disabled:paths.length===0};
 }
-export function selectGroup(selected,entries,checked) {
+export function selectGroup(selected,entries,checked,eligible=committable) {
   const result=new Set(selected);
-  for(const entry of entries.filter(committable)){if(checked)result.add(entry.path);else result.delete(entry.path);}
+  for(const entry of entries.filter(eligible)){if(checked)result.add(entry.path);else result.delete(entry.path);}
   return result;
+}
+
+export function addable(entry) { return entry.status==='unversioned'&&!entry.treeConflicted; }
+export function changeSections(entries) {
+ return [
+  {key:'tracked',label:'变更',entries:entries.filter(e=>!['unversioned','ignored'].includes(e.status))},
+  {key:'untracked',label:'未跟踪',entries:entries.filter(e=>e.status==='unversioned')},
+  {key:'ignored',label:'已忽略',entries:entries.filter(e=>e.status==='ignored')},
+ ].filter(section=>section.entries.length);
 }

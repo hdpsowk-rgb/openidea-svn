@@ -1,9 +1,9 @@
 import {iconFor} from './file-icons.js';
-import {reconcileSelection, committable, shouldRefresh, acceptResponse, snapshotChanged, buildChangeTree, groupSelection, selectGroup} from './model.js';
+import {reconcileSelection, committable, shouldRefresh, acceptResponse, snapshotChanged, buildChangeTree, groupSelection, selectGroup, addable, changeSections} from './model.js';
 
 const $ = id => document.getElementById(id);
 const bridge = window.openidea;
-const state = {client:`svn-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,10)}`,root:null,pendingRoot:null,roots:[],generation:0,entries:[],selected:new Set(),active:null,activeFolder:null,includeIgnored:false,logs:[],historyPaths:[],pendingHistoryPaths:null,historyHasMore:false,historyLimitReached:false,busy:false,inFlightAction:null,showRefreshPending:false,lastRefresh:0,visible:true,documentVisible:!document.hidden,tab:'changes',historyAction:'diff',changelists:{names:[],active:null},listFilter:'all',info:null,refreshSettings:{enabled:false,intervalSeconds:30},viewMode:'tree',collapsed:new Set()};
+const state = {client:`svn-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,10)}`,root:null,pendingRoot:null,roots:[],generation:0,entries:[],selected:new Set(),selectedUntracked:new Set(),activeSection:null,active:null,activeFolder:null,includeIgnored:false,logs:[],historyPaths:[],pendingHistoryPaths:null,historyHasMore:false,historyLimitReached:false,busy:false,inFlightAction:null,showRefreshPending:false,lastRefresh:0,visible:true,documentVisible:!document.hidden,tab:'changes',historyAction:'diff',changelists:{names:[],active:null},listFilter:'all',info:null,refreshSettings:{enabled:false,intervalSeconds:30},viewMode:'tree',collapsed:new Set(),collapsedSections:new Set()};
 const labels = {modified:'修改',added:'新增',deleted:'删除',missing:'缺失',unversioned:'未跟踪',conflicted:'冲突',replaced:'替换（需终端确认）',external:'外部副本',normal:'属性修改',obstructed:'阻塞',incomplete:'不完整',ignored:'已忽略'};
 const badges = {modified:'M',added:'A',deleted:'D',missing:'!',unversioned:'?',conflicted:'C',replaced:'R',external:'X',ignored:'I',normal:'P',obstructed:'~',incomplete:'!'};
 
@@ -52,10 +52,10 @@ function renderChangelists() {
  if(![...filter.children].some(o=>o.value===state.listFilter))state.listFilter='all';
  filter.value=state.listFilter;move.value=state.changelists.active?`list:${state.changelists.active}`:'special:default';
 }
-function changeListFilter(){state.listFilter=$('changelist-filter').value;state.selected.clear();state.active=null;state.activeFolder=null;renderFiles();}
+function changeListFilter(){state.listFilter=$('changelist-filter').value;state.selected.clear();state.selectedUntracked.clear();state.active=null;state.activeFolder=null;renderFiles();}
 
 function updateSelection() {
-  const selected=[...state.selected];$('activate-list').disabled=state.busy||!(state.listFilter.startsWith('list:')||state.listFilter==='special:default');$('move-list-button').disabled=state.busy||(!selected.length&&!state.active);$('selected-count').textContent=selected.length;
+  const selected=[...state.selected];const active=state.entries.find(e=>e.path===state.active);$('add').disabled=state.busy||(!state.selectedUntracked.size&&!addable(active||{}));$('add-count').textContent=state.selectedUntracked.size?String(state.selectedUntracked.size):'';const sectionAdd=$('add-untracked');if(sectionAdd)sectionAdd.disabled=state.busy||!state.selectedUntracked.size;$('activate-list').disabled=state.busy||!(state.listFilter.startsWith('list:')||state.listFilter==='special:default');$('move-list-button').disabled=state.busy||(!selected.length&&!state.active);$('selected-count').textContent=selected.length;
   $('selection-summary').textContent=selected.length?selected.join('\n'):'尚未选择文件';
   $('commit').disabled=state.busy||!selected.length||!$('message').value.trim();
   const eligible=visibleEntries().filter(committable);
@@ -63,10 +63,10 @@ function updateSelection() {
   $('check-all').checked=eligible.length>0&&checked===eligible.length;
   $('check-all').indeterminate=checked>0&&checked<eligible.length;
 }
-function focusRow(path,activate=false) {const row=[...$('files').children].find(el=>el.dataset.path===path);if(row&&activate)activatePath(row.dataset.entryPath||null,row.dataset.directory==='true'?path:null);row?.focus?.();}
-function activatePath(path,folder=null) {
-  state.active=path;state.activeFolder=folder;
-  for(const row of $('files').children)row.classList.toggle('active',Boolean(path||folder)&&row.dataset.path===(folder||path));
+function focusRow(path,activate=false,section) {const row=[...$('files').children].find(el=>el.dataset.path===path&&(!section||el.dataset.section===section));if(row&&activate)activatePath(row.dataset.entryPath||null,row.dataset.directory==='true'?path:null,row.dataset.section);row?.focus?.();}
+function activatePath(path,folder=null,section=null) {
+  state.activeSection=section;state.active=path;state.activeFolder=folder;
+  for(const row of $('files').children)row.classList.toggle('active',Boolean(path||folder)&&row.dataset.path===(folder||path)&&(!section||row.dataset.section===section));
   updateSelection();
 }
 function renderFiles() {
@@ -77,17 +77,18 @@ function renderFiles() {
   $('collapse-all').disabled=Boolean($('filter').value.trim());
   $('empty').classList.toggle('hidden',state.entries.length!==0||!state.info);
   $('change-count').textContent=state.entries.length;
-  function appendRow(branch,depth) {
+  function appendRow(branch,depth,section) {
+    const eligible=section==='untracked'?addable:committable;const selection=section==='untracked'?state.selectedUntracked:state.selected;const branchKey=`${section}:${branch.path}`;
     const entry=branch.entry;const directory=tree&&branch.directory;const hasChildren=directory&&branch.children.length>0;
-    const expanded=hasChildren&&(!$('filter').value.trim()? !state.collapsed.has(branch.path):true);
+    const expanded=hasChildren&&(!$('filter').value.trim()? !state.collapsed.has(branchKey):true);
     const scope=directory?branch.entries:(entry?[entry]:[]);
-    const row=node('div',`file${directory?' directory':''}${state.active===branch.path||state.activeFolder===branch.path?' active':''}`);row.tabIndex=0;row.title=branch.path;row.dataset.path=branch.path;row.dataset.entryPath=entry?.path||'';row.dataset.directory=String(directory||entry?.kind==='dir');
-    row.setAttribute('role',tree?'treeitem':'listitem');if(tree){row.setAttribute('aria-level',String(depth+1));row.setAttribute('style',`--tree-indent:${depth*16}px`);}
+    const row=node('div',`file${directory?' directory':''}${(state.active===branch.path||state.activeFolder===branch.path)&&state.activeSection===section?' active':''}`);row.tabIndex=0;row.title=branch.path;row.dataset.section=section;row.dataset.path=branch.path;row.dataset.entryPath=entry?.path||'';row.dataset.directory=String(directory||entry?.kind==='dir');
+    row.setAttribute('role',tree?'treeitem':'listitem');if(tree){row.setAttribute('aria-level',String(depth+2));row.setAttribute('style',`--tree-indent:${depth*16}px`);}
     if(hasChildren)row.setAttribute('aria-expanded',String(expanded));
-    const toggle=()=>{if(!hasChildren||$('filter').value.trim())return;if(state.collapsed.has(branch.path))state.collapsed.delete(branch.path);else state.collapsed.add(branch.path);renderFiles();focusRow(branch.path);};
-    const checkbox=node('input');checkbox.type='checkbox';const group=groupSelection(scope,state.selected);checkbox.checked=group.checked;checkbox.indeterminate=group.indeterminate;checkbox.disabled=group.disabled||state.busy;checkbox.dataset.eligible=String(!group.disabled);
-    checkbox.setAttribute('aria-label',directory?`选择目录 ${branch.path} 中的可提交项`:`选择 ${branch.path}`);
-    const change=()=>{state.selected=selectGroup(state.selected,scope,checkbox.checked);state.active=null;state.activeFolder=null;renderFiles();focusRow(branch.path);};
+    const toggle=()=>{if(!hasChildren||$('filter').value.trim())return;if(state.collapsed.has(branchKey))state.collapsed.delete(branchKey);else state.collapsed.add(branchKey);renderFiles();focusRow(branch.path,false,section);};
+    const checkbox=node('input');checkbox.type='checkbox';const group=groupSelection(scope,selection,eligible);checkbox.checked=group.checked;checkbox.indeterminate=group.indeterminate;checkbox.disabled=group.disabled||state.busy;checkbox.dataset.eligible=String(!group.disabled);
+    checkbox.setAttribute('aria-label',directory?`选择目录 ${branch.path} 中的${section==='untracked'?'未跟踪':'可提交'}项`:`选择 ${branch.path}`);
+    const change=()=>{if(section==='untracked')state.selectedUntracked=selectGroup(state.selectedUntracked,scope,checkbox.checked,addable);else state.selected=selectGroup(state.selected,scope,checkbox.checked);state.active=null;state.activeFolder=null;renderFiles();focusRow(branch.path,false,section);};
     checkbox.addEventListener('click',e=>e.stopPropagation());checkbox.addEventListener('change',change);row.append(checkbox);
     if(tree) {
       if(hasChildren){const disclosure=node('button','disclosure');disclosure.disabled=Boolean($('filter').value.trim());disclosure.setAttribute('aria-label',`${expanded?'收起':'展开'} ${branch.path}`);disclosure.addEventListener('click',e=>{e.stopPropagation();toggle();});row.append(disclosure);}
@@ -98,25 +99,39 @@ function renderFiles() {
     row.append(node('span','path',tree?branch.name:branch.path));
     if(directory)row.append(node('span','group-count muted',String(scope.length)));
     if(status){row.append(node('span',`badge ${status}`,badges[status]||'?'),node('span','kind',labels[status]||status));row.dataset.status=status;}
-    row.addEventListener('click',()=>activatePath(entry?entry.path:null,directory||entry?.kind==='dir'?branch.path:null));
+    row.addEventListener('click',()=>activatePath(entry?entry.path:null,directory||entry?.kind==='dir'?branch.path:null,section));
     if(directory)row.addEventListener('dblclick',e=>{if(!['input','button'].includes(e.target.tagName.toLowerCase()))toggle();});
     else if(entry&&entry.kind!=='dir')row.addEventListener('dblclick',()=>request('diff',{paths:[entry.path]}));
     row.addEventListener('keydown',e=>{
       if(e.target!==row)return;
-      if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const rows=[...files.children].filter(el=>el.dataset.path);const i=rows.indexOf(row);focusRow(rows[i+(e.key==='ArrowDown'?1:-1)]?.dataset.path,true);}
-      if(e.key==='ArrowRight'&&hasChildren){e.preventDefault();if(!expanded){state.collapsed.delete(branch.path);renderFiles();focusRow(branch.path,true);}else focusRow(branch.children[0].path,true);}
-      if(e.key==='ArrowLeft'&&tree){e.preventDefault();if(hasChildren&&expanded&&!$('filter').value.trim()){state.collapsed.add(branch.path);renderFiles();focusRow(branch.path,true);}else if(branch.path.includes('/'))focusRow(branch.path.slice(0,branch.path.lastIndexOf('/')),true);}
+      if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const rows=[...files.children].filter(el=>el.dataset.path);const i=rows.indexOf(row);const next=rows[i+(e.key==='ArrowDown'?1:-1)];focusRow(next?.dataset.path,true,next?.dataset.section);}
+      if(e.key==='ArrowRight'&&hasChildren){e.preventDefault();if(!expanded){state.collapsed.delete(branchKey);renderFiles();focusRow(branch.path,true,section);}else focusRow(branch.children[0].path,true,section);}
+      if(e.key==='ArrowLeft'&&tree){e.preventDefault();if(hasChildren&&expanded&&!$('filter').value.trim()){state.collapsed.add(branchKey);renderFiles();focusRow(branch.path,true,section);}else if(branch.path.includes('/'))focusRow(branch.path.slice(0,branch.path.lastIndexOf('/')),true,section);}
       if(e.key==='Enter'){e.preventDefault();if(directory)toggle();else if(entry)request('diff',{paths:[entry.path]});}
       if(e.key===' '&&!checkbox.disabled){e.preventDefault();checkbox.checked=!checkbox.checked;change();}
     });
     files.append(row);
-    if(expanded)for(const child of branch.children)appendRow(child,depth+1);
+    if(expanded)for(const child of branch.children)appendRow(child,depth+1,section);
   }
-  if(tree)for(const branch of buildChangeTree(entries))appendRow(branch,0);
-  else for(const entry of entries)appendRow({entry,path:entry.path,name:entry.path,directory:false,children:[]},0);
+  for(const section of changeSections(entries)) {
+    const heading=node('div','change-section');heading.dataset.sectionKey=section.key;heading.setAttribute('role',tree?'treeitem':'listitem');if(tree)heading.setAttribute('aria-level','1');
+    const eligible=section.key==='untracked'?addable:committable;
+    const selection=section.key==='untracked'?state.selectedUntracked:state.selected;
+    const checked=groupSelection(section.entries,selection,eligible);
+    const check=node('input');check.type='checkbox';check.checked=checked.checked;check.indeterminate=checked.indeterminate;check.disabled=state.busy||checked.disabled;check.dataset.eligible=String(!checked.disabled);check.setAttribute('aria-label',`全选${section.label}项`);
+    check.addEventListener('change',()=>{if(state.busy)return;if(section.key==='untracked')state.selectedUntracked=selectGroup(state.selectedUntracked,section.entries,check.checked,addable);else state.selected=selectGroup(state.selected,section.entries,check.checked);state.active=null;state.activeFolder=null;renderFiles();});
+    const expanded=Boolean($('filter').value.trim())||!state.collapsedSections.has(section.key);
+    const toggle=node('button','section-toggle',`${section.label} (${section.entries.length})`);toggle.setAttribute('aria-expanded',String(expanded));toggle.disabled=Boolean($('filter').value.trim());
+    toggle.addEventListener('click',()=>{if(state.collapsedSections.has(section.key))state.collapsedSections.delete(section.key);else state.collapsedSections.add(section.key);renderFiles();});
+    heading.append(check,toggle);
+    if(section.key==='untracked'){const add=node('button','section-add','添加所选');add.id='add-untracked';add.disabled=state.busy||!state.selectedUntracked.size;add.title='添加勾选的未跟踪文件和目录；目录仅添加本级';add.addEventListener('click',()=>fileAction('add'));heading.append(add);}
+    files.append(heading);
+    if(expanded){if(tree)for(const branch of buildChangeTree(section.entries))appendRow(branch,0,section.key);
+    else for(const entry of section.entries)appendRow({entry,path:entry.path,name:entry.path,directory:false,children:[]},0,section.key);}
+  }
   if(!entries.length&&state.entries.length)files.append(node('div','empty muted','没有匹配的路径'));
-  if(state.active&&![...files.children].some(row=>row.dataset.path===state.active))state.active=null;
-  if(state.activeFolder&&![...files.children].some(row=>row.dataset.path===state.activeFolder))state.activeFolder=null;
+  if(state.active&&![...files.children].some(row=>row.dataset.path===state.active&&(!state.activeSection||row.dataset.section===state.activeSection)))state.active=null;
+  if(state.activeFolder&&![...files.children].some(row=>row.dataset.path===state.activeFolder&&(!state.activeSection||row.dataset.section===state.activeSection)))state.activeFolder=null;
   updateSelection();
 }
 function switchTab(tab, load=true) {
@@ -167,7 +182,7 @@ function displayRepositoryUrl(url) {
   }
 }
 function resetDirectory() {
-  state.entries=[];state.selected=new Set();state.active=null;state.activeFolder=null;state.changelists={names:[],active:null};state.listFilter='all';state.logs=[];state.historyPaths=[];state.pendingHistoryPaths=null;state.historyHasMore=false;state.historyLimitReached=false;state.info=null;state.showRefreshPending=false;state.lastRefresh=0;state.collapsed=new Set();
+  state.entries=[];state.selected=new Set();state.selectedUntracked=new Set();state.activeSection=null;state.collapsedSections.clear();state.active=null;state.activeFolder=null;state.changelists={names:[],active:null};state.listFilter='all';state.logs=[];state.historyPaths=[];state.pendingHistoryPaths=null;state.historyHasMore=false;state.historyLimitReached=false;state.info=null;state.showRefreshPending=false;state.lastRefresh=0;state.collapsed=new Set();
   $('filter').value='';$('message').value='';$('output').textContent='';$('repository').textContent='正在读取工作副本…';$('repository').title='';
   renderFiles();renderHistory();$('log-detail').replaceChildren(node('div','empty muted','选择一条提交记录'));switchTab('changes',false);
 }
@@ -177,7 +192,7 @@ function selectRoot(directory) {
 }
 
 function selectedOrActive() {return state.active?[state.active]:[...state.selected];}
-function fileAction(action) {if(action==='revert'&&state.activeFolder){request(action,{directory:state.activeFolder,paths:[state.activeFolder]});return;}if(state.activeFolder&&!state.active){notice('请选择具体文件，或使用还原处理整个目录。');return;}const paths=selectedOrActive();if(!paths.length){notice('请先点击一个文件，或勾选要操作的文件。');return;}request(action,{paths});}
+function fileAction(action) {if(action==='revert'&&state.activeSection==='untracked'&&state.activeFolder){notice('未跟踪项目无需还原，可添加或忽略。');return;}if(action==='add'){const paths=state.selectedUntracked.size?[...state.selectedUntracked]:state.active?[state.active]:[];if(!paths.length){notice('请勾选未跟踪文件或目录后添加。');return;}request('add',{paths});return;}if(action==='revert'&&state.activeFolder){request(action,{directory:state.activeFolder,paths:[state.activeFolder]});return;}if(state.activeFolder&&!state.active){notice('请选择具体文件，或使用还原处理整个目录。');return;}const paths=selectedOrActive();if(!paths.length){notice('请先点击一个文件，或勾选要操作的文件。');return;}request(action,{paths});}
 
 if(bridge) {
   bridge.onMessage(text=>{
@@ -196,10 +211,10 @@ if(bridge) {
     if(message.roots)renderRoots(message.roots);
     if(message.output)output(message.output);
     if(message.info){state.info=message.info;const url=displayRepositoryUrl(message.info.url);$('repository').textContent=`${url} · r${message.info.revision}`;$('repository').title=url;}
-    if(message.changelists){state.changelists=message.changelists;if(message.type==='hello'||['changelist-create','changelist-active'].includes(state.inFlightAction)){state.listFilter=state.changelists.active?`list:${state.changelists.active}`:'special:default';state.selected.clear();state.active=null;state.activeFolder=null;}renderChangelists();renderFiles();}
-    if(message.entries){const changed=snapshotChanged(state.entries,message.entries);state.entries=message.entries;state.selected=reconcileSelection(state.selected,listEntries());if(!state.entries.some(e=>e.path===state.active))state.active=null;state.lastRefresh=Date.now();renderChangelists();if(changed)renderFiles();}
+    if(message.changelists){state.changelists=message.changelists;if(message.type==='hello'){state.listFilter='all';state.selected.clear();state.selectedUntracked.clear();state.active=null;state.activeFolder=null;}renderChangelists();renderFiles();}
+    if(message.entries){const changed=snapshotChanged(state.entries,message.entries);state.entries=message.entries;state.selected=reconcileSelection(state.selected,listEntries());state.selectedUntracked=new Set(listEntries().filter(e=>addable(e)&&state.selectedUntracked.has(e.path)).map(e=>e.path));if(!state.entries.some(e=>e.path===state.active))state.active=null;state.lastRefresh=Date.now();renderChangelists();if(changed)renderFiles();}
     if(message.logs){if(state.pendingHistoryPaths!==null)state.historyPaths=state.pendingHistoryPaths;state.pendingHistoryPaths=null;state.logs=message.append?[...state.logs,...message.logs.filter(l=>!state.logs.some(old=>old.revision===l.revision))]:message.logs;state.historyHasMore=Boolean(message.hasMore);state.historyLimitReached=Boolean(message.historyLimitReached);if(!message.append)$('log-detail').replaceChildren(node('div','empty muted','选择一条提交记录'));renderHistory();}
-    if(message.selectPaths){if(message.selectPaths.some(p=>!listEntries().some(e=>e.path===p))){state.listFilter='all';renderChangelists();}state.activeFolder=null;state.selected=new Set(message.selectPaths.filter(p=>state.entries.some(e=>e.path===p&&committable(e))));state.active=message.selectPaths[0]||null;renderFiles();}
+    if(message.selectPaths){if(message.selectPaths.some(p=>!listEntries().some(e=>e.path===p))){state.listFilter='all';renderChangelists();}state.activeFolder=null;state.selected=new Set(message.selectPaths.filter(p=>state.entries.some(e=>e.path===p&&committable(e))));state.active=message.selectPaths[0]||null;state.activeSection=null;renderFiles();}
     if(message.clearMessage)$('message').value='';
     if(message.type==='hello'){$('message').value=message.draft||'';updateSelection();}
     if(message.error){state.pendingHistoryPaths=null;notice(message.error);$('show-ignored').checked=state.includeIgnored;$('changes-view').value=state.viewMode;$('auto-refresh').checked=state.refreshSettings.enabled;$('refresh-interval').value=String(state.refreshSettings.intervalSeconds);}
@@ -210,7 +225,7 @@ if(bridge) {
     if(message.menu){
       const {action,paths=[]}=message.menu;
       if(paths.some(p=>!listEntries().some(e=>e.path===p))){state.listFilter='all';renderChangelists();}
-      state.active=paths[0]||null;state.activeFolder=null;
+      state.active=paths[0]||null;state.activeFolder=null;state.activeSection=null;
       if(paths.length)state.selected=new Set(paths.filter(p=>state.entries.some(e=>e.path===p&&committable(e))));
       renderFiles();
       if(action==='log'){switchTab('history',false);if(!state.busy)request('log',{paths});}
@@ -237,8 +252,8 @@ $('refresh-interval').addEventListener('change',saveRefreshSettings);
 $('show-ignored').addEventListener('change',()=>request('refresh'));
 $('ignore-action').addEventListener('change',()=>{const action=$('ignore-action').value;if(action)fileAction(action);$('ignore-action').value='';});
 $('changes-view').addEventListener('change',()=>request('view-mode',{viewMode:$('changes-view').value}));
-$('expand-all').addEventListener('click',()=>{state.collapsed.clear();renderFiles();});
-$('collapse-all').addEventListener('click',()=>{if($('filter').value.trim())return;const collect=nodes=>{for(const n of nodes){if(n.directory)state.collapsed.add(n.path);collect(n.children);}};collect(buildChangeTree(state.entries));renderFiles();});
+$('expand-all').addEventListener('click',()=>{state.collapsed.clear();state.collapsedSections.clear();renderFiles();});
+$('collapse-all').addEventListener('click',()=>{if($('filter').value.trim())return;const collect=(nodes,key)=>{for(const n of nodes){if(n.directory)state.collapsed.add(`${key}:${n.path}`);collect(n.children,key);}};for(const section of changeSections(state.entries))collect(buildChangeTree(section.entries),section.key);renderFiles();});
 $('project-root').addEventListener('change',()=>selectRoot($('project-root').value));
 $('filter').addEventListener('input',renderFiles);
 $('message').addEventListener('input',()=>{updateSelection();if(!state.busy)send('draft',{message:$('message').value},false);});

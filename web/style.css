@@ -209,3 +209,5 @@ footer #root { text-align: right; min-width: 0; }
 .history-path-row{display:flex;align-items:center;gap:6px}.history-path-row>.log-path{flex:1;min-width:0}.history-path-actions{display:flex;gap:4px}.history-path-actions button{font-size:11px;padding:3px 6px}
 
 .changelist-tools{display:flex;gap:6px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--border);flex-wrap:wrap}.changelist-tools select{max-width:220px;min-width:90px}.changelist-tools button{font-size:11px}
+
+.change-section{display:flex;align-items:center;gap:7px;min-height:30px;padding:2px 12px;background:var(--openidea-bg-elevated,var(--input));border-bottom:1px solid var(--border);font-size:12px}.section-toggle{display:flex;align-items:center;gap:8px;font-weight:600;padding:3px 2px;border:0;background:transparent}.section-toggle::before{content:"";width:5px;height:5px;border-top:1.3px solid currentColor;border-right:1.3px solid currentColor;transform:rotate(45deg);margin:0 4px}.section-toggle[aria-expanded=true]::before{transform:rotate(135deg);margin-top:-3px}.section-add{margin-left:auto;font-size:11px;padding:3px 7px}

@@ -7,16 +7,18 @@
 ## 安装
 
 1. 确认本机已有 `svn` 命令；Windows 需要命令行客户端 `svn.exe`。
-2. 下载 [GitHub Releases](https://github.com/hdpsowk-rgb/openidea-svn/releases) 中的 `hdpsowk-rgb.svn-0.1.14.oiplugin`。
+2. 下载 [GitHub Releases](https://github.com/hdpsowk-rgb/openidea-svn/releases) 中的 `hdpsowk-rgb.svn-0.1.15.oiplugin`。
 3. OpenIDEA → **Settings → Plugins → 齿轮 → Install Plugin from Package File…**，选择 `.oiplugin`，按 IDE 提示安装。
 4. 允许插件运行 `svn`。如果没有自动找到它，在该插件的 Permissions → `process:svn` → **Choose executable…** 中选择实际可执行文件。macOS Homebrew 常见位置为 `/opt/homebrew/bin/svn`。
 5. 打开已有 SVN 工作副本，用 **Find Action（⌘⇧A / Ctrl+Shift+A）** 搜索 **SVN: Open Tool Window**；也可以从 Tools 菜单打开。
 
 ZIP 与 `.oiplugin` 内容相同。也可解压 ZIP，使用 **Install Plugin from Disk…** 选择包含 `plugin.toml` 的目录。普通 IntelliJ 插件包不适用于 OpenIDEA。
 
+0.1.15 默认显示“全部变更”，下方按“变更”“未跟踪”分组。分组可折叠并有独立全选；未跟踪文件/目录可单独勾选后批量添加，不会混入提交勾选。目录继续按本级添加，刷新后可选择子项。
+
 0.1.14 解决 Issues #1–#4：原生 SVN 变更列表、日志打开当前源码设置、旧 SVN 当前目录目标兼容、中文仓库 URL 显示。感谢 @lizhian 的 URL 显示修复 PR #5。
 
-变更列表工具栏可新建列表、将当前列表设为活跃，以及移动勾选/点中的已跟踪文件。可以创建“不提交”列表并将暂存修改移入；选择日常列表后只勾选需要提交的文件。活跃列表决定下次打开的视图和默认移动目标，不会自动写入 SVN。列表成员与 `svn changelist` 互通；空列表名和活跃状态保存在插件本地。目录和未跟踪文件不支持原生变更列表，未版本管理/已忽略项目有单独查看分类。选择“全部变更”时可以明确勾选跨列表文件；切换列表会清空勾选。日志中“源码”打开的是工作副本当前文件，历史版本请使用“差异”。
+变更列表工具栏可新建列表、将当前列表设为活跃，以及移动勾选/点中的已跟踪文件。可以创建“不提交”列表并将暂存修改移入；选择日常列表后只勾选需要提交的文件。活跃列表决定默认移动目标；每次打开仍默认显示“全部变更”，不会自动写入 SVN。列表成员与 `svn changelist` 互通；空列表名和活跃状态保存在插件本地。目录和未跟踪文件不支持原生变更列表，未版本管理/已忽略项目有单独查看分类。选择“全部变更”时可以明确勾选跨列表文件；切换列表会清空勾选。日志中“源码”打开的是工作副本当前文件，历史版本请使用“差异”。
 
 0.1.13 增加提交时工作副本版本过期的明确提示：遇到 `E170004`、`E155011`、`E160028` 时，先点击顶部「更新」，处理冲突并检查勾选路径后重新提交。根目录的 `svn:ignore` 等属性修改也需要同步目录版本。操作失败后的自动状态刷新会保留错误提示和提交草稿。
 
