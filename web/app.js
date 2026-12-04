@@ -3,7 +3,7 @@ import {reconcileSelection, committable, shouldRefresh, acceptResponse, snapshot
 
 const $ = id => document.getElementById(id);
 const bridge = window.openidea;
-const state = {client:`svn-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,10)}`,root:null,pendingRoot:null,roots:[],generation:0,entries:[],selected:new Set(),active:null,activeFolder:null,includeIgnored:false,logs:[],historyPaths:[],pendingHistoryPaths:null,historyHasMore:false,historyLimitReached:false,busy:false,inFlightAction:null,showRefreshPending:false,lastRefresh:0,visible:true,documentVisible:!document.hidden,tab:'changes',info:null,refreshSettings:{enabled:false,intervalSeconds:30},viewMode:'tree',collapsed:new Set()};
+const state = {client:`svn-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,10)}`,root:null,pendingRoot:null,roots:[],generation:0,entries:[],selected:new Set(),active:null,activeFolder:null,includeIgnored:false,logs:[],historyPaths:[],pendingHistoryPaths:null,historyHasMore:false,historyLimitReached:false,busy:false,inFlightAction:null,showRefreshPending:false,lastRefresh:0,visible:true,documentVisible:!document.hidden,tab:'changes',historyAction:'diff',changelists:{names:[],active:null},listFilter:'all',info:null,refreshSettings:{enabled:false,intervalSeconds:30},viewMode:'tree',collapsed:new Set()};
 const labels = {modified:'修改',added:'新增',deleted:'删除',missing:'缺失',unversioned:'未跟踪',conflicted:'冲突',replaced:'替换（需终端确认）',external:'外部副本',normal:'属性修改',obstructed:'阻塞',incomplete:'不完整',ignored:'已忽略'};
 const badges = {modified:'M',added:'A',deleted:'D',missing:'!',unversioned:'?',conflicted:'C',replaced:'R',external:'X',ignored:'I',normal:'P',obstructed:'~',incomplete:'!'};
 
@@ -33,14 +33,29 @@ function setBusy(busy,label) {
   $('refresh-interval').disabled=busy||!state.refreshSettings.enabled;
   $('status').textContent=label || (busy?'正在执行…':`${state.entries.length} 项本地变更`);
   $('cancel').classList.toggle('hidden',!busy);
-  for (const el of document.querySelectorAll('[data-write],#refresh,#reload-log,#more-log,#authenticate,#diff,#open')) el.disabled=busy;
-  $('project-log').disabled=busy;
+  for (const el of document.querySelectorAll('[data-write],#refresh,#reload-log,#more-log,#authenticate,#diff,#open,#log-detail button')) el.disabled=busy;
+  $('changelist-filter').disabled=busy;$('move-list').disabled=busy;
+  $('project-log').disabled=busy;$('history-action').disabled=busy;
   updateSelection();
 }
 function node(tag, cls, text) {const el=document.createElement(tag);if(cls)el.className=cls;if(text!==undefined)el.textContent=text;return el;}
-function visibleEntries() { const query=$('filter').value.trim().toLocaleLowerCase(); return state.entries.filter(e=>e.path.toLocaleLowerCase().includes(query)); }
+function listEntries() {
+  return state.entries.filter(e=>state.listFilter==='all'||state.listFilter==='special:unversioned'&&e.status==='unversioned'||state.listFilter==='special:ignored'&&e.status==='ignored'||state.listFilter==='special:default'&&!e.changelist&&!['unversioned','ignored'].includes(e.status)||state.listFilter.startsWith('list:')&&e.changelist===state.listFilter.slice(5));
+}
+function visibleEntries() { const query=$('filter').value.trim().toLocaleLowerCase(); return listEntries().filter(e=>e.path.toLocaleLowerCase().includes(query)); }
+function renderChangelists() {
+ const filter=$('changelist-filter'),move=$('move-list');filter.replaceChildren();move.replaceChildren();
+ function option(select,value,text){const el=node('option','',text);el.value=value;select.append(el);}
+ option(filter,'all','全部变更');option(filter,'special:default','未分组');
+ for(const name of state.changelists.names){const count=state.entries.filter(e=>e.changelist===name).length;option(filter,`list:${name}`,`${name}${name===state.changelists.active?' ★':''} (${count})`);option(move,`list:${name}`,name);}
+ option(filter,'special:unversioned',`未版本管理 (${state.entries.filter(e=>e.status==='unversioned').length})`);option(filter,'special:ignored','已忽略');option(move,'special:default','取消分组');
+ if(![...filter.children].some(o=>o.value===state.listFilter))state.listFilter='all';
+ filter.value=state.listFilter;move.value=state.changelists.active?`list:${state.changelists.active}`:'special:default';
+}
+function changeListFilter(){state.listFilter=$('changelist-filter').value;state.selected.clear();state.active=null;state.activeFolder=null;renderFiles();}
+
 function updateSelection() {
-  const selected=[...state.selected];$('selected-count').textContent=selected.length;
+  const selected=[...state.selected];$('activate-list').disabled=state.busy||!(state.listFilter.startsWith('list:')||state.listFilter==='special:default');$('move-list-button').disabled=state.busy||(!selected.length&&!state.active);$('selected-count').textContent=selected.length;
   $('selection-summary').textContent=selected.length?selected.join('\n'):'尚未选择文件';
   $('commit').disabled=state.busy||!selected.length||!$('message').value.trim();
   const eligible=visibleEntries().filter(committable);
@@ -52,6 +67,7 @@ function focusRow(path,activate=false) {const row=[...$('files').children].find(
 function activatePath(path,folder=null) {
   state.active=path;state.activeFolder=folder;
   for(const row of $('files').children)row.classList.toggle('active',Boolean(path||folder)&&row.dataset.path===(folder||path));
+  updateSelection();
 }
 function renderFiles() {
   const files=$('files');files.replaceChildren();const entries=visibleEntries();const tree=state.viewMode==='tree';
@@ -128,8 +144,12 @@ function renderLogDetail(log) {
   const el=$('log-detail');el.replaceChildren(node('strong','',`版本 ${log.revision}`),node('div','muted small',`${log.author} · ${new Date(log.date).toLocaleString()}`),node('pre','',log.message));
   for(const path of log.paths) {
     const button=node('button','log-path');button.title=path.path;button.append(node('span','badge',path.action),node('span','truncate',path.path));
-    button.addEventListener('dblclick',()=>request('history-diff',{path:path.path,revision:log.revision}));
-    button.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();request('history-diff',{path:path.path,revision:log.revision});}});el.append(button);
+    const activate=()=>request(state.historyAction==='open'?'history-open':'history-diff',{path:path.path,revision:log.revision});
+    const open=node('button','', '源码');open.title='打开工作副本中的当前源码';open.addEventListener('click',e=>{e.stopPropagation?.();request('history-open',{path:path.path,revision:log.revision});});
+    const diff=node('button','','差异');diff.addEventListener('click',e=>{e.stopPropagation?.();request('history-diff',{path:path.path,revision:log.revision});});
+    const actions=node('span','history-path-actions');actions.append(open,diff);
+    button.addEventListener('dblclick',activate);
+    button.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();activate();}});const row=node('div','history-path-row');row.append(button,actions);el.append(row);
   }
 }
 function renderRoots(roots) {
@@ -138,8 +158,16 @@ function renderRoots(roots) {
   for(const root of roots){const label=root.replace(/\\/g,'/').split('/').filter(Boolean).at(-1)||root;const duplicate=roots.filter(r=>r.replace(/\\/g,'/').split('/').filter(Boolean).at(-1)===label).length>1;const option=node('option','',duplicate?root:label);option.value=root;option.title=root;select.append(option);}
   select.value=state.pendingRoot||state.root||roots[0]||'';select.title=select.value;
 }
+function displayRepositoryUrl(url) {
+  try {
+    return url.replace(/^([a-z][a-z\d+.-]*:\/\/[^/?#]*)(\/[^?#]*)/i,
+      (_, prefix, path) => prefix + decodeURI(path.replace(/%2f/gi, '/')));
+  } catch {
+    return url;
+  }
+}
 function resetDirectory() {
-  state.entries=[];state.selected=new Set();state.active=null;state.activeFolder=null;state.logs=[];state.historyPaths=[];state.pendingHistoryPaths=null;state.historyHasMore=false;state.historyLimitReached=false;state.info=null;state.showRefreshPending=false;state.lastRefresh=0;state.collapsed=new Set();
+  state.entries=[];state.selected=new Set();state.active=null;state.activeFolder=null;state.changelists={names:[],active:null};state.listFilter='all';state.logs=[];state.historyPaths=[];state.pendingHistoryPaths=null;state.historyHasMore=false;state.historyLimitReached=false;state.info=null;state.showRefreshPending=false;state.lastRefresh=0;state.collapsed=new Set();
   $('filter').value='';$('message').value='';$('output').textContent='';$('repository').textContent='正在读取工作副本…';$('repository').title='';
   renderFiles();renderHistory();$('log-detail').replaceChildren(node('div','empty muted','选择一条提交记录'));switchTab('changes',false);
 }
@@ -163,13 +191,15 @@ if(bridge) {
     if(message.root){state.root=message.root;$('root').textContent=message.root;$('root').title=message.root;}
     if(message.settings){state.refreshSettings=message.settings;$('auto-refresh').checked=message.settings.enabled;$('refresh-interval').value=String(message.settings.intervalSeconds);state.lastRefresh=Date.now();}
     if(typeof message.includeIgnored==='boolean'){state.includeIgnored=message.includeIgnored;$('show-ignored').checked=message.includeIgnored;}
+    if(message.historyAction){state.historyAction=message.historyAction;$('history-action').value=message.historyAction;}
     if(message.viewMode){state.viewMode=message.viewMode;renderFiles();}
     if(message.roots)renderRoots(message.roots);
     if(message.output)output(message.output);
-    if(message.info){state.info=message.info;$('repository').textContent=`${message.info.url} · r${message.info.revision}`;$('repository').title=message.info.url;}
-    if(message.entries){const changed=snapshotChanged(state.entries,message.entries);state.entries=message.entries;state.selected=reconcileSelection(state.selected,state.entries);if(!state.entries.some(e=>e.path===state.active))state.active=null;state.lastRefresh=Date.now();if(changed)renderFiles();}
+    if(message.info){state.info=message.info;const url=displayRepositoryUrl(message.info.url);$('repository').textContent=`${url} · r${message.info.revision}`;$('repository').title=url;}
+    if(message.changelists){state.changelists=message.changelists;if(message.type==='hello'||['changelist-create','changelist-active'].includes(state.inFlightAction)){state.listFilter=state.changelists.active?`list:${state.changelists.active}`:'special:default';state.selected.clear();state.active=null;state.activeFolder=null;}renderChangelists();renderFiles();}
+    if(message.entries){const changed=snapshotChanged(state.entries,message.entries);state.entries=message.entries;state.selected=reconcileSelection(state.selected,listEntries());if(!state.entries.some(e=>e.path===state.active))state.active=null;state.lastRefresh=Date.now();renderChangelists();if(changed)renderFiles();}
     if(message.logs){if(state.pendingHistoryPaths!==null)state.historyPaths=state.pendingHistoryPaths;state.pendingHistoryPaths=null;state.logs=message.append?[...state.logs,...message.logs.filter(l=>!state.logs.some(old=>old.revision===l.revision))]:message.logs;state.historyHasMore=Boolean(message.hasMore);state.historyLimitReached=Boolean(message.historyLimitReached);if(!message.append)$('log-detail').replaceChildren(node('div','empty muted','选择一条提交记录'));renderHistory();}
-    if(message.selectPaths){state.activeFolder=null;state.selected=new Set(message.selectPaths.filter(p=>state.entries.some(e=>e.path===p&&committable(e))));state.active=message.selectPaths[0]||null;renderFiles();}
+    if(message.selectPaths){if(message.selectPaths.some(p=>!listEntries().some(e=>e.path===p))){state.listFilter='all';renderChangelists();}state.activeFolder=null;state.selected=new Set(message.selectPaths.filter(p=>state.entries.some(e=>e.path===p&&committable(e))));state.active=message.selectPaths[0]||null;renderFiles();}
     if(message.clearMessage)$('message').value='';
     if(message.type==='hello'){$('message').value=message.draft||'';updateSelection();}
     if(message.error){state.pendingHistoryPaths=null;notice(message.error);$('show-ignored').checked=state.includeIgnored;$('changes-view').value=state.viewMode;$('auto-refresh').checked=state.refreshSettings.enabled;$('refresh-interval').value=String(state.refreshSettings.intervalSeconds);}
@@ -179,6 +209,7 @@ if(bridge) {
     if(message.type==='hello'){request('refresh');}
     if(message.menu){
       const {action,paths=[]}=message.menu;
+      if(paths.some(p=>!listEntries().some(e=>e.path===p))){state.listFilter='all';renderChangelists();}
       state.active=paths[0]||null;state.activeFolder=null;
       if(paths.length)state.selected=new Set(paths.filter(p=>state.entries.some(e=>e.path===p&&committable(e))));
       renderFiles();
@@ -238,3 +269,10 @@ setInterval(()=>{
   if(state.busy)send('poll',{},false);
   else if(shouldRefresh({enabled:state.refreshSettings.enabled,visible:state.visible&&state.documentVisible,busy:state.busy,lastRefresh:state.lastRefresh,now:Date.now(),interval:state.refreshSettings.intervalSeconds*1000})&&state.root)request('refresh');
 },300);
+
+$('history-action').addEventListener('change',()=>request('history-action',{historyAction:$('history-action').value}));
+
+$('changelist-filter').addEventListener('change',changeListFilter);
+$('new-list').addEventListener('click',()=>request('changelist-create'));
+$('activate-list').addEventListener('click',()=>request('changelist-active',{changelistName:state.listFilter.startsWith('list:')?state.listFilter.slice(5):null}));
+$('move-list-button').addEventListener('click',()=>{const paths=selectedOrActive();if(!paths.length)return;const value=$('move-list').value;state.selected.clear();request('changelist-move',{paths,changelistName:value.startsWith('list:')?value.slice(5):null});});

@@ -1,5 +1,6 @@
 use crate::{
-    preferences::{ChangeView, RefreshSettings},
+    changelists::{self, Lists},
+    preferences::{ChangeView, HistoryAction, RefreshSettings},
     protocol::Request,
     svn::{self, Entry, Info, LogEntry},
     working_copy as wc,
@@ -256,6 +257,8 @@ impl SvnPlugin {
                 result["draft"] = json!(s.draft);
                 result["settings"] = json!(RefreshSettings::load(&s.window_root));
                 result["viewMode"] = json!(ChangeView::load(&s.window_root));
+                result["historyAction"] = json!(HistoryAction::load(&s.window_root));
+                result["changelists"] = json!(Lists::load(&s.root));
             }
             "view-mode" => {
                 let mode = r.view_mode.ok_or("请选择列表或树状视图。")?;
@@ -273,13 +276,18 @@ impl SvnPlugin {
             }
             "refresh" => {
                 let include_ignored = r.include_ignored.unwrap_or(s.include_ignored);
-                let (info, entries) = wc::refresh_with_ignored(p, include_ignored)?;
+                let (info, entries, names) = wc::refresh_with_lists(p, include_ignored)?;
                 s.include_ignored = include_ignored;
                 s.info = Some(info);
                 s.entries = entries;
                 result["info"] = json!(s.info);
                 result["entries"] = json!(s.entries);
                 result["includeIgnored"] = json!(include_ignored);
+                let mut lists = Lists::load(&s.root);
+                lists.discover(&s.entries);
+                lists.discover_names(names);
+                lists.save(&s.root)?;
+                result["changelists"] = json!(lists);
             }
             "authenticate" => {
                 host::open_terminal(
@@ -320,6 +328,51 @@ impl SvnPlugin {
                 let path = r.paths.first().ok_or("请选择文件。")?;
                 wc::local_diff(p, path, &s.entries)?;
             }
+            "changelist-create" | "changelist-active" => {
+                let mut lists = Lists::load(&s.root);
+                if r.action == "changelist-create" {
+                    if let Some(name) =
+                        host::input("新建 SVN 变更列表（仅已跟踪文件可移动）", None)?
+                    {
+                        lists.create(&name)?;
+                        lists.active = Some(name);
+                    }
+                } else {
+                    if let Some(name) = &r.changelist_name
+                        && !lists.names.contains(name)
+                    {
+                        return Err(wc::error("列表不存在，请刷新。"));
+                    }
+                    lists.active = r.changelist_name.clone();
+                }
+                lists.save(&s.root)?;
+                result["changelists"] = json!(lists);
+            }
+            "history-action" => {
+                let action = r.history_action.ok_or("请选择日志打开方式。")?;
+                action.save(&s.window_root)?;
+                result["historyAction"] = json!(action);
+            }
+            "history-open" => {
+                let path = svn::history_local_path(
+                    s.info.as_ref().ok_or("请先刷新。")?,
+                    &s.logs,
+                    r.revision.ok_or("请选择版本。")?,
+                    r.path.as_deref().ok_or("请选择历史文件。")?,
+                )?;
+                let stat = p
+                    .project
+                    .stat(&p.absolute(&path))
+                    .map_err(|_| wc::error("当前工作副本中找不到该文件，可使用历史差异查看。"))?;
+                if stat.kind != openidea_plugin::FileKind::File {
+                    return Err(wc::error("当前路径不是普通文件，请使用历史差异。"));
+                }
+                host::open_editor(&p.absolute(&path), None).map_err(|e| {
+                    wc::error(format!(
+                        "无法打开当前源码，请从项目树打开或查看历史差异。\n{e}"
+                    ))
+                })?;
+            }
             "history-diff" => {
                 wc::history_diff(
                     p,
@@ -356,7 +409,7 @@ impl SvnPlugin {
                 paths.sort();
                 paths.dedup();
                 let directory_revert = action == "revert" && r.directory.is_some();
-                if matches!(action, "commit" | "revert") {
+                if matches!(action, "commit" | "revert" | "changelist-move") {
                     let (info, entries) = wc::refresh(p)?;
                     s.info = Some(info);
                     s.entries = entries;
@@ -406,7 +459,31 @@ impl SvnPlugin {
                 } else {
                     action
                 };
-                let mut args = if ignore {
+                let mut args = if action == "changelist-move" {
+                    for path in &paths {
+                        let entry = s
+                            .entries
+                            .iter()
+                            .find(|e| e.path == *path)
+                            .ok_or("路径状态已变化，请刷新。")?;
+                        if entry.kind != "file"
+                            || matches!(
+                                entry.status.as_str(),
+                                "unversioned" | "ignored" | "external" | "obstructed"
+                            )
+                        {
+                            return Err(wc::error(
+                                "SVN 变更列表只支持已跟踪文件，请选择具体文件。",
+                            ));
+                        }
+                    }
+                    if let Some(name) = &r.changelist_name
+                        && !Lists::load(&s.root).names.contains(name)
+                    {
+                        return Err(wc::error("目标列表不存在，请刷新。"));
+                    }
+                    p.args(&changelists::command(&paths, r.changelist_name.as_deref())?)
+                } else if ignore {
                     let Some(args) =
                         wc::prepare_ignore(p, &paths, action == "unignore", &r.client)?
                     else {

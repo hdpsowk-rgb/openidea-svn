@@ -61,3 +61,26 @@ impl ChangeView {
         )
     }
 }
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HistoryAction {
+    #[default]
+    Diff,
+    Open,
+}
+impl HistoryAction {
+    pub fn load(root: &str) -> Self {
+        host::storage::get(&format!("history-action:{root}"))
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+    pub fn save(self, root: &str) -> Result<(), Error> {
+        host::storage::set(
+            &format!("history-action:{root}"),
+            &serde_json::to_string(&self).map_err(|e| Error::Failed(e.to_string()))?,
+        )
+    }
+}

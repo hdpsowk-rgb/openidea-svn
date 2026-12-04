@@ -31,6 +31,7 @@
     </div>
     <section id="changes-page" role="tabpanel" aria-labelledby="changes-tab" class="page changes-layout">
       <div class="changes">
+        <div class="changelist-tools"><select id="changelist-filter" aria-label="查看变更列表"></select><button id="new-list" data-write>新建列表</button><button id="activate-list" data-write title="设为活跃列表（下次打开默认显示，移动默认目标）">设为活跃</button><select id="move-list" aria-label="移动到变更列表"></select><button id="move-list-button" data-write>移动所选</button></div>
         <div class="filter-row"><input id="filter" type="search" placeholder="按路径筛选…" aria-label="筛选变更路径"><div class="filter-options"><label class="check-all"><input id="show-ignored" type="checkbox">显示已忽略</label><label class="check-all"><input id="check-all" type="checkbox">全选可提交项</label></div></div>
         <div class="file-toolbar" aria-label="文件操作">
           <div class="action-tools"><button id="diff"><span class="icon i-diff" aria-hidden="true"></span>差异</button><button id="open"><span class="icon i-open" aria-hidden="true"></span>打开</button><button id="add" data-write><span class="icon i-add" aria-hidden="true"></span>添加</button><button id="delete" data-write><span class="icon i-delete" aria-hidden="true"></span>删除</button><button id="revert" data-write><span class="icon i-revert" aria-hidden="true"></span>还原</button>
@@ -51,7 +52,7 @@
       </aside>
     </section>
     <section id="history-page" role="tabpanel" aria-labelledby="history-tab" class="page hidden">
-      <div class="history-tools"><button id="reload-log">刷新日志</button><span id="history-scope" class="muted small truncate">当前项目</span><button id="project-log" class="hidden">项目日志</button></div>
+      <div class="history-tools"><button id="reload-log">刷新日志</button><label class="small">双击路径 <select id="history-action" aria-label="日志路径双击操作"><option value="diff">查看差异</option><option value="open">打开当前源码</option></select></label><span id="history-scope" class="muted small truncate">当前项目</span><button id="project-log" class="hidden">项目日志</button></div>
       <div class="history-layout"><div id="logs" class="logs"></div><div id="log-detail" class="log-detail"><div class="empty muted">选择一条提交记录</div></div></div>
       <button id="more-log" class="more hidden">加载更早的提交</button>
     </section>

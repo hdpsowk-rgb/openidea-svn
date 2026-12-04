@@ -578,3 +578,62 @@ fn root_ignore_property_change_remains_committable() {
         serde_json::from_value(response["entries"].clone()).unwrap();
     openidea_svn::svn::validate_commit(&entries, &[".".into()]).unwrap();
 }
+
+#[test]
+fn changelist_creation_active_and_history_preferences_persist_without_starting_svn() {
+    let host = metadata_host();
+    let mut plugin = SvnPlugin::default();
+    host.answer_next_prompt(Some(&["不提交"]));
+    let created = plugin
+        .dispatch(
+            request("changelist-create", Some("/project"), "one"),
+            &host.invocation(),
+        )
+        .unwrap();
+    assert_eq!(created["changelists"]["active"], "不提交");
+    let hello = plugin
+        .dispatch(
+            request("hello", Some("/project"), "two"),
+            &host.invocation(),
+        )
+        .unwrap();
+    assert_eq!(hello["changelists"]["names"], serde_json::json!(["不提交"]));
+    let mut active = request("changelist-active", Some("/project"), "one");
+    active.changelist_name = Some("unknown".into());
+    assert!(plugin.dispatch(active, &host.invocation()).is_err());
+    let mut settings = request("history-action", Some("/project"), "one");
+    settings.history_action = Some(openidea_svn::preferences::HistoryAction::Open);
+    plugin.dispatch(settings, &host.invocation()).unwrap();
+    let hello = plugin
+        .dispatch(
+            request("hello", Some("/project"), "three"),
+            &host.invocation(),
+        )
+        .unwrap();
+    assert_eq!(hello["historyAction"], "open");
+    assert!(host.process_runs().is_empty());
+}
+
+#[test]
+fn changelist_move_rechecks_paths_and_rejects_untracked_and_directory_targets() {
+    let host = metadata_host();
+    host.on_process("svn",|args,_| {
+        let stdout=if args[0]=="status" {"<status><target path=\".\"><entry path=\"new.txt\"><wc-status item=\"unversioned\" props=\"none\"/></entry><entry path=\"dir\"><wc-status item=\"normal\" props=\"modified\"/></entry></target></status>"}else{"<info><entry path=\".\" kind=\"dir\" revision=\"1\"><url>file:///repo</url><repository><root>file:///repo</root></repository><wc-info><wcroot-abspath>/project</wcroot-abspath></wc-info></entry></info>"};
+        Ok(openidea_plugin::ProcessOutput{status:Some(0),stdout:stdout.into(),stderr:String::new()})
+    });
+    host.add_file("/project/new.txt", "local content");
+    let mut plugin = SvnPlugin::default();
+    for path in ["new.txt", "dir", "vanished.txt"] {
+        let mut r = request("changelist-move", Some("/project"), "one");
+        r.paths = vec![path.into()];
+        assert!(
+            plugin.dispatch(r, &host.invocation()).is_err(),
+            "accepted {path}"
+        );
+    }
+    assert!(
+        host.process_runs()
+            .iter()
+            .all(|p| p.args[0] != "changelist")
+    );
+}

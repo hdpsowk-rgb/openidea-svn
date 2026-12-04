@@ -205,3 +205,7 @@ footer #root { text-align: right; min-width: 0; }
 .filter-options { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .badge.ignored { color: var(--muted); }
 .file[data-status=ignored] .path { color: var(--muted); }
+
+.history-path-row{display:flex;align-items:center;gap:6px}.history-path-row>.log-path{flex:1;min-width:0}.history-path-actions{display:flex;gap:4px}.history-path-actions button{font-size:11px;padding:3px 6px}
+
+.changelist-tools{display:flex;gap:6px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--border);flex-wrap:wrap}.changelist-tools select{max-width:220px;min-width:90px}.changelist-tools button{font-size:11px}
