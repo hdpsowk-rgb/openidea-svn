@@ -18,7 +18,8 @@ test('native list filters clear hidden selections and list moves are explicit',a
   reply({type:'hello',changelists:lists});
   const entries=[{path:'a.php',kind:'file',status:'modified',changelist:'日常'},{path:'secret.php',kind:'file',status:'modified',changelist:'不提交'},{path:'new.php',kind:'file',status:'unversioned'}];
   reply({entries,changelists:lists,info:{url:'file:///repo',revision:1}});
-  assert.equal(get('changelist-filter').value,'list:日常');
+  assert.equal(get('changelist-filter').value,'all');
+  get('changelist-filter').value='list:日常';get('changelist-filter').listeners.change();
   const paths=()=>get('files').children.filter(e=>e.dataset.path).map(e=>e.dataset.path);
   assert.deepEqual(paths(),['a.php']);
   get('files').children.find(e=>e.dataset.path==='a.php').click();assert.equal(get('move-list-button').disabled,false,'clicking a file did not enable move');
