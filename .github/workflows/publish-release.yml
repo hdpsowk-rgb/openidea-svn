@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Publish reviewed source and signed 0.1.13 package
+      - name: Publish reviewed source and signed 0.1.14 package
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -22,28 +22,28 @@ jobs:
           python3 - <<'PY'
           import json, base64
           from pathlib import Path
-          data=json.loads(Path('release-0.1.13.json').read_text())
-          Path('hdpsowk-rgb.svn-0.1.13.oiplugin').write_bytes(base64.b64decode(data['asset'],validate=True))
-          Path('release-source-0.1.13.bundle').write_bytes(base64.b64decode(data['bundle'],validate=True))
-          Path('release-notes-0.1.13.md').write_text(data['notes'])
+          data=json.loads(Path('release-0.1.14.json').read_text())
+          Path('hdpsowk-rgb.svn-0.1.14.oiplugin').write_bytes(base64.b64decode(data['asset'],validate=True))
+          Path('release-source-0.1.14.bundle').write_bytes(base64.b64decode(data['bundle'],validate=True))
+          Path('release-notes-0.1.14.md').write_text(data['notes'])
           PY
-          asset="hdpsowk-rgb.svn-0.1.13.oiplugin"
-          bundle="release-source-0.1.13.bundle"
-          echo "07b02bfc262aaf3f37b2cae584efa39e2403afe31abda1b7e6d97e09c5fecaaa  $asset" | sha256sum --check
-          echo "278def484e5971ad29ac7ea49171f8c6f61a50f3c9529ccf85bd8cfa28d2f060  $bundle" | sha256sum --check
-          if gh release view v0.1.13 >/dev/null 2>&1; then
-            echo "Release v0.1.13 already exists; refusing to replace its assets."
+          asset="hdpsowk-rgb.svn-0.1.14.oiplugin"
+          bundle="release-source-0.1.14.bundle"
+          echo "a0a280ee28689944132d0248ba47553dc0d2773c9d47558969c5036a00d9cea1  $asset" | sha256sum --check
+          echo "8fb2ca53264c78dc7708ed699cd481ffa5c1dd0770b89a36ff47d2e22ced8534  $bundle" | sha256sum --check
+          if gh release view v0.1.14 >/dev/null 2>&1; then
+            echo "Release v0.1.14 already exists; refusing to replace its assets."
             exit 1
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git bundle verify "$bundle"
-          git fetch "./$bundle" refs/heads/fix/out-of-date-commit-guidance
-          test "$(git rev-parse FETCH_HEAD)" = "808f879392f0f4373a810267dc9bfcc35c0e55ae"
+          git fetch "./$bundle" refs/heads/fix/issues-1-4
+          test "$(git rev-parse FETCH_HEAD)" = "931fded32c4ffadad5a0e7d2cf0bea662372a129"
           git merge --no-ff --no-edit FETCH_HEAD
           cp "$asset" "$RUNNER_TEMP/$asset"
-          cp release-notes-0.1.13.md "$RUNNER_TEMP/release-notes-0.1.13.md"
-          git rm -- release-0.1.13.json
-          git commit -m "Remove temporary 0.1.13 publishing assets"
+          cp release-notes-0.1.14.md "$RUNNER_TEMP/release-notes-0.1.14.md"
+          git rm -- release-0.1.14.json
+          git commit -m "Remove temporary 0.1.14 publishing assets"
           git push origin HEAD:main
-          gh release create v0.1.13 "$RUNNER_TEMP/$asset" --target "$(git rev-parse HEAD)" --title "SVN 0.1.13 for OpenIDEA" --notes-file "$RUNNER_TEMP/release-notes-0.1.13.md"
+          gh release create v0.1.14 "$RUNNER_TEMP/$asset" --target "$(git rev-parse HEAD)" --title "SVN 0.1.14 for OpenIDEA" --notes-file "$RUNNER_TEMP/release-notes-0.1.14.md"
