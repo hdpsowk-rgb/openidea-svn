@@ -8,6 +8,8 @@ pub struct Request {
     pub root: Option<String>,
     pub action: String,
     pub directory: Option<String>,
+    pub changelist_name: Option<String>,
+    pub history_action: Option<crate::preferences::HistoryAction>,
     pub view_mode: Option<crate::preferences::ChangeView>,
     pub include_ignored: Option<bool>,
     pub settings: Option<crate::preferences::RefreshSettings>,
@@ -51,6 +53,11 @@ impl Request {
                 | "log"
                 | "diff"
                 | "history-diff"
+                | "history-open"
+                | "history-action"
+                | "changelist-create"
+                | "changelist-active"
+                | "changelist-move"
                 | "open"
                 | "add"
                 | "delete"

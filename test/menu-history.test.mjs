@@ -109,3 +109,38 @@ test('directory switching clears file scope, restores drafts and ignores stale r
     reply({root:'/project',type:'hello',draft:'first'});assert.equal(get('message').value,'first');
   } finally {globalThis.setInterval=realInterval;delete globalThis.window;delete globalThis.document;delete globalThis.IntersectionObserver;}
 });
+
+test('repository heading and tooltip display decoded SVN paths',async()=>{
+  const ui=await historyPanel('repository-url-display');
+  try {
+    const repository=ui.get('repository');
+    const examples=[
+      ['https://svn.simple.com/svn/%E4%B8%AD%E6%96%87%E7%9B%AE%E5%BD%95%2F%E4%B8%AD%E6%96%87-%E4%BA%8C%E7%BA%A7%E7%9B%AE%E5%BD%95',
+        'https://svn.simple.com/svn/中文目录/中文-二级目录'],
+      ['svn+ssh://user%2Fname@svn.example.com/%E4%B8%AD%2ftrunk%23part%252F',
+        'svn+ssh://user%2Fname@svn.example.com/中/trunk%23part%2F'],
+      ['file:///repo/%E4', 'file:///repo/%E4'],
+    ];
+    for(const [url,displayUrl] of examples){
+      ui.reply({info:{url,revision:10}});
+      assert.equal(repository.textContent,`${displayUrl} · r10`);
+      assert.equal(repository.title,displayUrl);
+    }
+  } finally {ui.cleanup();}
+});
+
+
+test('history activation preference opens source and offers explicit diff',async()=>{
+ const ui=await historyPanel('history-source-action');
+ try {
+  ui.reply({logs:[{revision:8,author:'a',date:'2026-12-04',message:'m',paths:[{path:'/trunk/a.php',action:'M',kind:'file'}]}],hasMore:false});
+  ui.get('logs').children[0].click();
+  ui.get('history-action').value='open';ui.get('history-action').listeners.change();
+  assert.equal(ui.sent.at(-1).action,'history-action');assert.equal(ui.sent.at(-1).historyAction,'open');
+  ui.reply({historyAction:'open'});
+  const row=ui.get('log-detail').children.at(-1);
+  row.children[0].listeners.dblclick();assert.equal(ui.sent.at(-1).action,'history-open');assert.equal(ui.sent.at(-1).path,'/trunk/a.php');assert.equal(ui.sent.at(-1).revision,8);
+  ui.reply({});
+  row.children.at(-1).children.at(-1).click();assert.equal(ui.sent.at(-1).action,'history-diff');
+ } finally {ui.cleanup();}
+});

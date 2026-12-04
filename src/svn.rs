@@ -14,6 +14,8 @@ pub struct Entry {
     pub copied: bool,
     #[serde(default)]
     pub replaced: bool,
+    #[serde(default)]
+    pub changelist: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -65,7 +67,11 @@ fn checked_target(path: &str, allow_management: bool) -> Result<String, String> 
     {
         return Err("目标必须是项目内的相对路径，且不能包含控制字符或版本控制管理目录。".into());
     }
-    Ok(format!("{path}@"))
+    Ok(if path.split('/').all(|part| part == ".") {
+        ".".into()
+    } else {
+        format!("{path}@")
+    })
 }
 
 #[derive(Deserialize)]
@@ -77,11 +83,15 @@ struct StatusXml {
 }
 #[derive(Deserialize)]
 struct StatusTarget {
+    #[serde(default, rename = "@name")]
+    name: Option<String>,
     #[serde(default, rename = "entry")]
     entries: Vec<StatusEntry>,
 }
 #[derive(Deserialize)]
 struct StatusEntry {
+    #[serde(skip)]
+    changelist: Option<String>,
     #[serde(rename = "@path")]
     path: String,
     #[serde(rename = "wc-status")]
@@ -125,13 +135,30 @@ pub fn parse_status(xml: &str) -> Result<Vec<Entry>, String> {
     parse_status_at(xml, None)
 }
 pub fn parse_status_at(xml: &str, root: Option<&str>) -> Result<Vec<Entry>, String> {
+    parse_status_with_lists(xml, root).map(|(entries, _)| entries)
+}
+pub fn parse_status_with_lists(
+    xml: &str,
+    root: Option<&str>,
+) -> Result<(Vec<Entry>, Vec<String>), String> {
     let parsed: StatusXml = parse_xml(xml, "status")?;
+    let names = parsed
+        .changelists
+        .iter()
+        .filter_map(|list| list.name.clone())
+        .collect();
     let mut entries = Vec::new();
     for entry in parsed
         .targets
         .into_iter()
         .chain(parsed.changelists)
-        .flat_map(|t| t.entries)
+        .flat_map(|t| {
+            let name = t.name;
+            t.entries.into_iter().map(move |mut e| {
+                e.changelist = name.clone();
+                e
+            })
+        })
     {
         let untracked = matches!(entry.wc.item.as_str(), "unversioned" | "ignored");
         let path = relative_xml_path(&entry.path, root, untracked)?;
@@ -158,9 +185,10 @@ pub fn parse_status_at(xml: &str, root: Option<&str>) -> Result<Vec<Entry>, Stri
             metadata_complete: false,
             copied: entry.wc.copied == "true",
             replaced,
+            changelist: entry.changelist,
         });
     }
-    Ok(entries)
+    Ok((entries, names))
 }
 #[derive(Deserialize)]
 struct InfoXml {
@@ -457,13 +485,58 @@ pub fn command(
     args.push("--non-interactive".into());
     args.push("--".into());
     if paths.is_empty() {
-        args.push(".@".into());
+        args.push(".".into());
     } else {
         for path in paths {
             args.push(target(path)?);
         }
     }
     Ok(args)
+}
+
+/// Map a loaded repository change to its current project file, never to a sibling checkout.
+pub fn history_local_path(
+    info: &Info,
+    logs: &[LogEntry],
+    revision: u64,
+    path: &str,
+) -> Result<String, String> {
+    let change = logs
+        .iter()
+        .find(|log| log.revision == revision)
+        .and_then(|log| log.paths.iter().find(|change| change.path == path))
+        .ok_or("请从已加载的日志选择文件。")?;
+    if change.kind != "file" {
+        return Err("所选历史路径不是文件。".into());
+    }
+    let suffix = info
+        .url
+        .strip_prefix(info.root_url.trim_end_matches('/'))
+        .filter(|s| s.is_empty() || s.starts_with('/'))
+        .ok_or("仓库 URL 不匹配。")?;
+    let mut bytes = Vec::new();
+    let mut i = 0;
+    let raw = suffix.as_bytes();
+    while i < raw.len() {
+        if raw[i] == b'%' {
+            let hex = suffix.get(i + 1..i + 3).ok_or("仓库 URL 编码无效。")?;
+            bytes.push(u8::from_str_radix(hex, 16).map_err(|_| "仓库 URL 编码无效。")?);
+            i += 3;
+        } else {
+            bytes.push(raw[i]);
+            i += 1;
+        }
+    }
+    let project = String::from_utf8(bytes).map_err(|_| "仓库 URL 不是 UTF-8。")?;
+    let prefix = format!("{}/", project.trim_end_matches('/'));
+    let relative = path
+        .strip_prefix(&prefix)
+        .ok_or("该历史路径不属于当前项目，请切换到对应项目。")?;
+    target(relative)?;
+    if relative == "." {
+        return Err("请选择文件。".into());
+    }
+    Ok(relative.into())
 }
 
 pub fn validate_message(message: &str) -> Result<(), String> {
@@ -581,4 +654,40 @@ pub fn validate_revert_tree(entries: &[Entry], directory: &str) -> Result<(), St
         validate_revert_node(entry)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod history_source_tests {
+    use super::*;
+    #[test]
+    fn source_path_stays_within_current_project_and_loaded_revision() {
+        let info = Info {
+            url: "svn://host/repo/%E4%B8%AD%E6%96%87".into(),
+            root_url: "svn://host/repo".into(),
+            ..Default::default()
+        };
+        let logs = vec![LogEntry {
+            revision: 4,
+            paths: vec![
+                LogPath {
+                    path: "/中文/a.php".into(),
+                    kind: "file".into(),
+                    ..Default::default()
+                },
+                LogPath {
+                    path: "/outside/a.php".into(),
+                    kind: "file".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }];
+        assert_eq!(
+            history_local_path(&info, &logs, 4, "/中文/a.php").unwrap(),
+            "a.php"
+        );
+        assert!(history_local_path(&info, &logs, 3, "/中文/a.php").is_err());
+        assert!(history_local_path(&info, &logs, 4, "/outside/a.php").is_err());
+        assert!(history_local_path(&info, &logs, 4, "/中文/../secret").is_err());
+    }
 }

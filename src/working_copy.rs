@@ -134,12 +134,19 @@ pub fn refresh_with_ignored(
     project: &Scope,
     include_ignored: bool,
 ) -> Result<(Info, Vec<Entry>), Error> {
+    refresh_with_lists(project, include_ignored).map(|(info, entries, _)| (info, entries))
+}
+pub fn refresh_with_lists(
+    project: &Scope,
+    include_ignored: bool,
+) -> Result<(Info, Vec<Entry>, Vec<String>), Error> {
     let info = svn::parse_info(&read(project, &svn::command("info", &[], "", None)?)?)?;
     let mut status = svn::command("status", &[], "", None)?;
     if include_ignored {
         status.insert(1, "--no-ignore".into());
     }
-    let mut entries = svn::parse_status_at(&read(project, &status)?, Some(&project.root))?;
+    let (mut entries, names) =
+        svn::parse_status_with_lists(&read(project, &status)?, Some(&project.root))?;
     let mut metadata = Vec::new();
     let mut shallow = Vec::new();
     for entry in &mut entries {
@@ -180,7 +187,7 @@ pub fn refresh_with_ignored(
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     decorate(project, &entries);
-    Ok((info, entries))
+    Ok((info, entries, names))
 }
 
 fn decorate(project: &Scope, entries: &[Entry]) {

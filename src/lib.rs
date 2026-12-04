@@ -8,3 +8,5 @@ pub mod workspace;
 pub mod preferences;
 
 pub mod ignore_rules;
+
+pub mod changelists;

@@ -613,3 +613,66 @@ fn stale_directory_properties_need_update_while_selected_file_edits_are_preserve
             .any(|entry| entry.path == "other.txt" && entry.status == "modified")
     );
 }
+
+#[test]
+fn current_directory_targets_do_not_use_peg_revision_suffixes() {
+    assert_eq!(svn::target(".").unwrap(), ".");
+    for action in ["status", "info", "log", "update", "cleanup"] {
+        let args = svn::command(action, &[], "", None).unwrap();
+        assert_eq!(args.last().unwrap(), ".", "{action}");
+    }
+    assert_eq!(svn::target("a@b.txt").unwrap(), "a@b.txt@");
+    assert_eq!(svn::target("@").unwrap(), "@@");
+}
+
+#[test]
+fn native_changelists_move_and_remove_selected_files_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    run(root, "svnadmin", &["create".into(), "repo".into()]);
+    raw(
+        root,
+        &[
+            "co",
+            &format!("file://{}", root.join("repo").display()),
+            "wc",
+        ],
+    );
+    let wc = root.join("wc");
+    for name in ["a.txt", "b.txt"] {
+        fs::write(wc.join(name), "base").unwrap();
+        raw(&wc, &["add", name]);
+    }
+    raw(&wc, &["ci", "-m", "base"]);
+    raw(&wc, &["changelist", "CLI-clean", "b.txt"]);
+    let xml = raw(&wc, &["status", "--xml"]);
+    let (changes, names) = svn::parse_status_with_lists(&xml, None).unwrap();
+    assert!(changes.is_empty());
+    assert_eq!(names, vec!["CLI-clean"]);
+    for name in ["a.txt", "b.txt"] {
+        fs::write(wc.join(name), "modified").unwrap();
+    }
+    raw(&wc, &["changelist", "CLI分组", "a.txt"]);
+    let entries = svn::parse_status(&raw(&wc, &["status", "--xml"])).unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .find(|e| e.path == "a.txt")
+            .unwrap()
+            .changelist
+            .as_deref(),
+        Some("CLI分组")
+    );
+    let args = openidea_svn::changelists::command(&["a.txt".into()], Some("不提交")).unwrap();
+    run(&wc, "svn", &args);
+    assert!(raw(&wc, &["status", "--changelist", "不提交"]).contains("a.txt"));
+    assert!(!raw(&wc, &["status", "--changelist", "不提交"]).contains("b.txt"));
+    run(
+        &wc,
+        "svn",
+        &openidea_svn::changelists::command(&["a.txt".into()], None).unwrap(),
+    );
+    assert!(!raw(&wc, &["status", "--changelist", "不提交"]).contains("a.txt"));
+    assert!(raw(&wc, &["status", "--changelist", "CLI-clean"]).contains("b.txt"));
+    assert!(openidea_svn::changelists::command(&["../bad".into()], Some("x")).is_err());
+}
